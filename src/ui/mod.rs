@@ -1,2 +1,3 @@
 pub mod app;
-pub mod widgets;
+
+slint::include_modules!();

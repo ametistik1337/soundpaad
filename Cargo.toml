@@ -1,11 +1,10 @@
 [package]
 name = "soundpaad"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 
 [dependencies]
-eframe = { version = "0.31", default-features = true }
-egui = "0.31"
+slint = "1.9"
 rodio = { version = "0.23", default-features = false, features = ["playback", "mp3", "wav", "vorbis", "flac"] }
 cpal = { version = "0.18", default-features = false, features = ["pulseaudio"] }
 rfd = "0.17"
@@ -19,3 +18,6 @@ anyhow = "1"
 evdev = "0.13.2"
 urlencoding = "2"
 crossbeam-channel = "0.5"
+
+[build-dependencies]
+slint-build = "1.9"

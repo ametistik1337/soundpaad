@@ -1,464 +1,401 @@
-#![allow(unused_variables, clippy::all)]
-
-use std::collections::HashMap;
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
-use egui::{
-    CentralPanel, Context, CornerRadius, FontData, FontDefinitions, FontFamily,
-    FontId, Pos2, Rect, ScrollArea, Sense, Stroke, TextEdit, TopBottomPanel, Ui, Vec2,
-};
+use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
 
-use crate::AppState;
 use crate::db::models::{Bind, ShopSound, Track};
-use crate::ui::widgets::*;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tab {
-    Tracks,
-    Shop,
-    Binds,
-    Settings,
-}
+use crate::ui::{BindItem, I18n, MainWindow, ShopItem, ToastItem, TrackItem};
+use crate::AppState;
 
 enum AsyncUiMessage {
     ShopSounds(Vec<ShopSound>),
     ShopError(String),
     TrackDownloaded(String),
-    Toast(String),
+    Toast(String, i32), // 0 = info, 1 = success, 2 = error
 }
 
-pub struct SoundpadApp {
+struct ToastEntry {
+    id: i32,
+    message: String,
+    kind: i32,
+    created_at: Instant,
+    duration: Duration,
+}
+
+struct Controller {
     state: Arc<Mutex<AppState>>,
-    active_tab: Tab,
-
-    // Вкладка «Треки»
-    tracks_search: String,
     tracks: Vec<Track>,
-    track_volumes: HashMap<i64, f32>,
-    master_volume: f32,
-
-    // Вкладка «Магазин»
-    shop_search: String,
-    shop_sounds: Vec<ShopSound>,
-    shop_loading: bool,
-    shop_error: Option<String>,
-    active_preview_url: Option<String>,
-
-    // Вкладка «Бинды»
     binds: Vec<Bind>,
-    binding_track_id: Option<i64>,
-
-    // Вкладка «Настройки»
+    shop_sounds: Vec<ShopSound>,
+    shop_source: i32,
+    shop_filter: String,
+    shop_sort: i32,
+    shop_hide_downloaded: bool,
+    shop_initialized: bool,
+    active_preview_url: Option<String>,
+    tracks_search: String,
+    tracks_source_filter: i32,
+    tracks_sort: i32,
+    tracks_only_bound: bool,
+    master_volume: f32,
     input_sources: Vec<String>,
     selected_source: String,
-    mic_passthrough_enabled: bool,
-    play_to_speakers: bool,
-    virtual_mic_active: bool,
-
-    // Асинхронные каналы для фоновых задач
+    capturing_track_id: Option<i64>,
+    toasts: Vec<ToastEntry>,
+    next_toast_id: i32,
+    audio_phase: f32,
+    last_refresh: Instant,
     async_tx: Sender<AsyncUiMessage>,
     async_rx: Receiver<AsyncUiMessage>,
-
-    // Всплывающие уведомления (Toast)
-    toast: Option<(String, Instant)>,
-    last_refresh: Instant,
-
-    // Пружинный моушен для скользящего индикатора табов и аудио-визуализатора
-    tab_spring_x: Spring,
-    tab_spring_w: Spring,
-    tab_initialized: bool,
-    audio_phase: f32,
-    last_frame: Instant,
 }
 
-impl SoundpadApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, state: Arc<Mutex<AppState>>) -> Self {
-        // Настройка типографики: JetBrains Mono
-        setup_fonts(&cc.egui_ctx);
-
-        // Настройка визуального стиля Kinetix Pal
-        setup_kinetix_visuals(&cc.egui_ctx);
-
+impl Controller {
+    fn new(state: Arc<Mutex<AppState>>) -> Self {
         let (async_tx, async_rx) = crossbeam_channel::unbounded();
-
-        let mut app = Self {
+        Self {
             state,
-            active_tab: Tab::Tracks,
-            tracks_search: String::new(),
             tracks: Vec::new(),
-            track_volumes: HashMap::new(),
-            master_volume: 1.0,
-            shop_search: String::new(),
-            shop_sounds: Vec::new(),
-            shop_loading: false,
-            shop_error: None,
-            active_preview_url: None,
             binds: Vec::new(),
-            binding_track_id: None,
+            shop_sounds: Vec::new(),
+            shop_source: 0,
+            shop_filter: String::new(),
+            shop_sort: 0,
+            shop_hide_downloaded: false,
+            shop_initialized: false,
+            active_preview_url: None,
+            tracks_search: String::new(),
+            tracks_source_filter: 0,
+            tracks_sort: 0,
+            tracks_only_bound: false,
+            master_volume: 1.0,
             input_sources: Vec::new(),
             selected_source: String::new(),
-            mic_passthrough_enabled: false,
-            play_to_speakers: true,
-            virtual_mic_active: false,
+            capturing_track_id: None,
+            toasts: Vec::new(),
+            next_toast_id: 1,
+            audio_phase: 0.0,
+            last_refresh: Instant::now(),
             async_tx,
             async_rx,
-            toast: None,
-            last_refresh: Instant::now(),
-            tab_spring_x: Spring::with_config(0.0, SpringConfig::highlight()),
-            tab_spring_w: Spring::with_config(70.0, SpringConfig::highlight()),
-            tab_initialized: false,
-            audio_phase: 0.0,
-            last_frame: Instant::now(),
-        };
-
-        app.refresh_data();
-        app
-    }
-
-    pub fn refresh_data(&mut self) {
-        if let Ok(state) = self.state.lock() {
-            if let Ok(tracks) = state.db.get_tracks() {
-                for track in &tracks {
-                    if let Some(id) = track.id {
-                        self.track_volumes.entry(id).or_insert(track.volume as f32);
-                    }
-                }
-                self.tracks = tracks;
-            }
-
-            if let Ok(binds) = state.db.get_binds() {
-                self.binds = binds;
-            }
-
-            self.virtual_mic_active = state.virtual_mic.is_active();
-            self.play_to_speakers = state.player.play_to_speakers();
-            self.mic_passthrough_enabled = state.player.is_mic_passthrough_active();
-            self.selected_source = state.player.real_mic_source().to_string();
-
-            if let Ok(sources) = crate::audio::virtual_mic::VirtualMic::list_sources() {
-                self.input_sources = sources;
-            }
         }
     }
 
-    fn set_toast(&mut self, text: impl Into<String>) {
-        self.toast = Some((text.into(), Instant::now()));
-    }
-
-    fn check_async_messages(&mut self) {
-        while let Ok(msg) = self.async_rx.try_recv() {
-            match msg {
-                AsyncUiMessage::ShopSounds(sounds) => {
-                    self.shop_sounds = sounds;
-                    self.shop_loading = false;
-                    self.shop_error = None;
-                }
-                AsyncUiMessage::ShopError(err) => {
-                    self.shop_error = Some(err);
-                    self.shop_loading = false;
-                }
-                AsyncUiMessage::TrackDownloaded(name) => {
-                    self.set_toast(format!("звук «{}» скачан и добавлен", name));
-                    self.refresh_data();
-                }
-                AsyncUiMessage::Toast(msg) => {
-                    self.set_toast(msg);
-                }
-            }
-        }
-    }
-
-    fn handle_key_capture(&mut self, ctx: &Context) {
-        if let Some(track_id) = self.binding_track_id {
-            let mut captured = None;
-            ctx.input(|i| {
-                for event in &i.events {
-                    if let egui::Event::Key {
-                        key,
-                        pressed: true,
-                        modifiers,
-                        ..
-                    } = event
-                    {
-                        if *key == egui::Key::Escape || *key == egui::Key::Delete || *key == egui::Key::Backspace {
-                            // Очистка бинда при нажатии Escape, Delete или Backspace
-                            captured = Some(None);
-                        } else {
-                            let keyval = egui_key_to_code(*key);
-                            if keyval != 0 {
-                                let mod_bits = egui_modifiers_to_bits(modifiers);
-                                captured = Some(Some((keyval, mod_bits)));
-                            }
-                        }
-                        break;
-                    }
-                }
-            });
-
-            if let Some(maybe_key) = captured {
-                if let Some((keyval, modifiers)) = maybe_key {
-                    if let Ok(state) = self.state.lock() {
-                        let _ = state.db.delete_bind_by_track(track_id);
-                        let _ = state.db.add_bind(&Bind {
-                            id: None,
-                            track_id,
-                            keyval,
-                            modifiers,
-                        });
-                    }
-                    self.set_toast(format!("хоткей [{}] привязан", format_key(keyval, modifiers)));
-                    self.refresh_data();
-                } else {
-                    // Очистка бинда
-                    if let Ok(state) = self.state.lock() {
-                        let _ = state.db.delete_bind_by_track(track_id);
-                    }
-                    self.set_toast("бинд очищен");
-                    self.refresh_data();
-                }
-                self.binding_track_id = None;
-            }
-        }
-    }
-}
-
-impl eframe::App for SoundpadApp {
-    fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
-        let dt = self.last_frame.elapsed().as_secs_f32().clamp(0.0, 0.05);
-        self.last_frame = Instant::now();
-        self.audio_phase += dt * 5.0;
-        self.tab_spring_x.update(dt);
-        self.tab_spring_w.update(dt);
-
-        self.check_async_messages();
-        self.handle_key_capture(ctx);
-
-        // Периодическое легкое обновление состояния (каждые 2 секунды)
-        if self.last_refresh.elapsed() > Duration::from_secs(2) {
-            self.last_refresh = Instant::now();
-            self.refresh_data();
-        }
-
-        // Проверяем, есть ли играющие звуки для continuous 60/120fps анимации
-        let is_any_playing = if let Ok(state) = self.state.lock() {
-            self.tracks.iter().any(|t| t.id.map(|id| state.player.is_playing(id)).unwrap_or(false))
+    fn push_toast(&mut self, msg: impl Into<String>, kind: i32) {
+        let id = self.next_toast_id;
+        self.next_toast_id += 1;
+        let duration = if kind == 2 {
+            Duration::from_secs(5)
         } else {
-            false
-        } || self.active_preview_url.is_some();
+            Duration::from_millis(3500)
+        };
+        self.toasts.push(ToastEntry {
+            id,
+            message: msg.into(),
+            kind,
+            created_at: Instant::now(),
+            duration,
+        });
+        if self.toasts.len() > 3 {
+            self.toasts.remove(0);
+        }
+    }
 
-        if is_any_playing || !self.tab_spring_x.is_settled() || !self.tab_spring_w.is_settled() {
-            ctx.request_repaint();
+    fn refresh_data(&mut self, ui: &MainWindow) {
+        let (virtual_mic_active, play_to_speakers, mic_passthrough, server_name, sources) =
+            if let Ok(state) = self.state.lock() {
+                if let Ok(tracks) = state.db.get_tracks() {
+                    self.tracks = tracks;
+                }
+                if let Ok(binds) = state.db.get_binds() {
+                    self.binds = binds;
+                }
+
+                let src = state.player.real_mic_source().to_string();
+                if !src.is_empty() {
+                    self.selected_source = src;
+                }
+
+                let server = match state.virtual_mic.server() {
+                    crate::audio::virtual_mic::AudioServer::PipeWire => "pipewire",
+                    crate::audio::virtual_mic::AudioServer::PulseAudio => "pulseaudio",
+                };
+                let sources = crate::audio::virtual_mic::VirtualMic::list_sources()
+                    .unwrap_or_default();
+
+                (
+                    state.virtual_mic.is_active(),
+                    state.player.play_to_speakers(),
+                    state.player.is_mic_passthrough_active(),
+                    server.to_string(),
+                    sources,
+                )
+            } else {
+                return;
+            };
+
+        self.input_sources = sources;
+        let source_models: Vec<SharedString> = self
+            .input_sources
+            .iter()
+            .map(|s| SharedString::from(s.as_str()))
+            .collect();
+        ui.set_input_sources(ModelRc::new(VecModel::from(source_models)));
+
+        let sel_idx = if !self.selected_source.is_empty() {
+            self.input_sources
+                .iter()
+                .position(|s| s == &self.selected_source)
+                .map(|i| i as i32)
+                .unwrap_or(-1)
+        } else {
+            let ui_idx = ui.get_selected_source_index();
+            if ui_idx >= 0 && (ui_idx as usize) < self.input_sources.len() {
+                self.selected_source = self.input_sources[ui_idx as usize].clone();
+                ui_idx
+            } else if !self.input_sources.is_empty() {
+                self.selected_source = self.input_sources[0].clone();
+                0
+            } else {
+                -1
+            }
+        };
+        ui.set_selected_source_index(sel_idx);
+
+        ui.set_virtual_mic_active(virtual_mic_active);
+        ui.set_play_to_speakers(play_to_speakers);
+        ui.set_mic_passthrough_enabled(mic_passthrough);
+        ui.set_audio_server_name(server_name.into());
+
+        self.sync_tracks_model(ui);
+        self.sync_binds_model(ui);
+    }
+
+    fn sync_tracks_model(&self, ui: &MainWindow) {
+        let filter = self.tracks_search.trim().to_lowercase();
+        let state_guard = self.state.lock().ok();
+
+        let mut items: Vec<TrackItem> = self
+            .tracks
+            .iter()
+            .filter_map(|t| {
+                let id = t.id.unwrap_or(0);
+                let is_local = t.source.eq_ignore_ascii_case("local");
+                if self.tracks_source_filter == 1 && !is_local {
+                    return None;
+                }
+                if self.tracks_source_filter == 2 && is_local {
+                    return None;
+                }
+                if !filter.is_empty() && !t.name.to_lowercase().contains(&filter) {
+                    return None;
+                }
+                let bound = self.binds.iter().find(|b| b.track_id == id);
+                if self.tracks_only_bound && bound.is_none() {
+                    return None;
+                }
+                let is_playing = state_guard
+                    .as_ref()
+                    .map(|s| s.player.is_playing(id))
+                    .unwrap_or(false);
+                Some(TrackItem {
+                    id: id as i32,
+                    name: t.name.clone().into(),
+                    path_short: shorten_path(&t.file_path).into(),
+                    hotkey: bound
+                        .map(|b| format_key(b.keyval, b.modifiers))
+                        .unwrap_or_default()
+                        .into(),
+                    has_hotkey: bound.is_some(),
+                    is_playing,
+                })
+            })
+            .collect();
+
+        if self.tracks_sort == 1 {
+            items.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        } else if self.tracks_sort == 2 {
+            items.sort_by(|a, b| b.name.to_lowercase().cmp(&a.name.to_lowercase()));
         }
 
-        // ====================================================================
-        // Верхняя панель: логотип, вкладки со скользящей пружиной и мастер-громкость
-        // ====================================================================
-        TopBottomPanel::top("top_panel")
-            .frame(egui::Frame {
-                fill: PAL_PANEL,
-                inner_margin: egui::Margin::symmetric(16, 10),
-                stroke: Stroke::new(1.0_f32, PAL_LINE),
-                ..Default::default()
-            })
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    // Бренд soundpaad
-                    ui.label(
-                        egui::RichText::new("soundpaad")
-                            .color(PAL_ACCENT)
-                            .font(FontId::monospace(16.0))
-                            .strong(),
-                    );
-                    ui.label(
-                        egui::RichText::new("v0.2.0")
-                            .color(PAL_MUTED)
-                            .font(FontId::monospace(10.0)),
-                    );
+        ui.set_tracks_visible_count(items.len() as i32);
+        ui.set_total_tracks_count(self.tracks.len() as i32);
+        ui.set_tracks(ModelRc::new(VecModel::from(items)));
+    }
 
-                    ui.add_space(20.0);
-
-                    // Табы приложения (строчные подписи по Kinetix со скользящей ODE-пружиной)
-                    let (t_tracks, resp_tracks) = tab_button(ui, "треки", self.active_tab == Tab::Tracks);
-                    if resp_tracks.clicked() {
-                        self.active_tab = Tab::Tracks;
-                        self.refresh_data();
-                    }
-                    let (t_shop, resp_shop) = tab_button(ui, "магазин", self.active_tab == Tab::Shop);
-                    if resp_shop.clicked() {
-                        self.active_tab = Tab::Shop;
-                    }
-                    let (t_binds, resp_binds) = tab_button(ui, "бинды", self.active_tab == Tab::Binds);
-                    if resp_binds.clicked() {
-                        self.active_tab = Tab::Binds;
-                        self.refresh_data();
-                    }
-                    let (t_settings, resp_settings) = tab_button(ui, "настройки", self.active_tab == Tab::Settings);
-                    if resp_settings.clicked() {
-                        self.active_tab = Tab::Settings;
-                        self.refresh_data();
-                    }
-
-                    let active_rect = match self.active_tab {
-                        Tab::Tracks => t_tracks,
-                        Tab::Shop => t_shop,
-                        Tab::Binds => t_binds,
-                        Tab::Settings => t_settings,
-                    };
-
-                    if !self.tab_initialized {
-                        self.tab_spring_x.snap_to(active_rect.min.x);
-                        self.tab_spring_w.snap_to(active_rect.width());
-                        self.tab_initialized = true;
-                    } else {
-                        self.tab_spring_x.set_target(active_rect.min.x);
-                        self.tab_spring_w.set_target(active_rect.width());
-                    }
-
-                    // Скользящий пружинный индикатор активной вкладки
-                    let pill_rect = Rect::from_min_size(
-                        Pos2::new(self.tab_spring_x.value, active_rect.min.y),
-                        Vec2::new(self.tab_spring_w.value, active_rect.height()),
-                    );
-                    let painter = ui.painter();
-                    let bottom_indicator = Rect::from_min_size(
-                        Pos2::new(pill_rect.min.x + 4.0, pill_rect.max.y - 2.5),
-                        Vec2::new(pill_rect.width() - 8.0, 2.5),
-                    );
-                    painter.rect_filled(bottom_indicator, CornerRadius::same(1), PAL_ACCENT);
-
-                    // Правая часть: мастер-громкость и кнопка «стоп все»
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if TactileButton::new("стоп все").danger().show(ui).clicked() {
-                            if let Ok(mut state) = self.state.lock() {
-                                state.player.stop_all();
-                            }
-                            self.active_preview_url = None;
-                            self.set_toast("воспроизведение остановлено");
-                        }
-
-                        ui.add_space(10.0);
-
-                        // 24-сегментный мастер-регулятор громкости
-                        ui.label(
-                            egui::RichText::new("мастер:")
-                                .color(PAL_MUTED)
-                                .font(FontId::monospace(11.0)),
-                        );
-                        let gauge = volume_gauge_24(
-                            ui,
-                            "master_vol",
-                            &mut self.master_volume,
-                            1.0,
-                            140.0,
-                        );
-                        if gauge.changed() {
-                            // Мгновенная регулировка громкости
-                        }
-                    });
-                });
-            });
-
-        // ====================================================================
-        // Нижняя панель: статус и Toast-сообщения
-        // ====================================================================
-        TopBottomPanel::bottom("bottom_panel")
-            .frame(egui::Frame {
-                fill: PAL_PANEL,
-                inner_margin: egui::Margin::symmetric(16, 6),
-                stroke: Stroke::new(1.0_f32, PAL_LINE),
-                ..Default::default()
-            })
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let mic_status = if self.virtual_mic_active {
-                        egui::RichText::new("микрофон: [активен]")
-                            .color(PAL_ACCENT)
-                            .font(FontId::monospace(11.0))
-                    } else {
-                        egui::RichText::new("микрофон: [неактивен]")
-                            .color(PAL_MUTED)
-                            .font(FontId::monospace(11.0))
-                    };
-                    ui.label(mic_status);
-
-                    let pt_status = if self.mic_passthrough_enabled {
-                        egui::RichText::new(" | сквозной: [вкл]")
-                            .color(PAL_ACCENT)
-                            .font(FontId::monospace(11.0))
-                    } else {
-                        egui::RichText::new(" | сквозной: [выкл]")
-                            .color(PAL_MUTED)
-                            .font(FontId::monospace(11.0))
-                    };
-                    ui.label(pt_status);
-
-                    let spk_status = if self.play_to_speakers {
-                        egui::RichText::new(" | наушники: [вкл]")
-                            .color(PAL_TEXT)
-                            .font(FontId::monospace(11.0))
-                    } else {
-                        egui::RichText::new(" | наушники: [выкл]")
-                            .color(PAL_MUTED)
-                            .font(FontId::monospace(11.0))
-                    };
-                    ui.label(spk_status);
-
-                    // Отображение всплывающего Toast
-                    if let Some((ref text, ref time)) = self.toast {
-                        if time.elapsed() < Duration::from_secs(4) {
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.label(
-                                    egui::RichText::new(format!("-> {}", text))
-                                        .color(PAL_ACCENT)
-                                        .font(FontId::monospace(11.0)),
-                                );
-                            });
-                        }
-                    }
-                });
-            });
-
-        // ====================================================================
-        // Центральная панель: отображение выбранной вкладки
-        // ====================================================================
-        CentralPanel::default()
-            .frame(egui::Frame {
-                fill: PAL_PANEL,
-                inner_margin: egui::Margin::same(16),
-                ..Default::default()
-            })
-            .show(ctx, |ui| {
-                // Если сейчас идет захват клавиши
-                if let Some(track_id) = self.binding_track_id {
-                    render_bind_capture_overlay(ui, track_id, &self.tracks);
-                } else {
-                    match self.active_tab {
-                        Tab::Tracks => self.render_tracks_tab(ui),
-                        Tab::Shop => self.render_shop_tab(ui),
-                        Tab::Binds => self.render_binds_tab(ui),
-                        Tab::Settings => self.render_settings_tab(ui),
-                    }
+    fn sync_binds_model(&self, ui: &MainWindow) {
+        let items: Vec<BindItem> = self
+            .binds
+            .iter()
+            .map(|b| {
+                let track_name = self
+                    .tracks
+                    .iter()
+                    .find(|t| t.id == Some(b.track_id))
+                    .map(|t| t.name.clone())
+                    .unwrap_or_else(|| "неизвестный трек".to_string());
+                BindItem {
+                    id: b.id.unwrap_or(0) as i32,
+                    track_id: b.track_id as i32,
+                    track_name: track_name.into(),
+                    hotkey: format_key(b.keyval, b.modifiers).into(),
                 }
-            });
+            })
+            .collect();
+        ui.set_binds(ModelRc::new(VecModel::from(items)));
+    }
 
-        // Плавный ре-рендер при взаимодействии или воспроизведении
-        ctx.request_repaint_after(Duration::from_millis(50));
+    fn sync_shop_model(&self, ui: &MainWindow) {
+        let filter = self.shop_filter.trim().to_lowercase();
+        let downloaded_names: std::collections::HashSet<String> = self
+            .tracks
+            .iter()
+            .map(|t| t.name.trim().to_lowercase())
+            .collect();
+
+        let mut items: Vec<ShopItem> = self
+            .shop_sounds
+            .iter()
+            .filter_map(|s| {
+                let name_lower = s.name.trim().to_lowercase();
+                if !filter.is_empty() && !name_lower.contains(&filter) {
+                    return None;
+                }
+                let is_downloaded = downloaded_names.contains(&name_lower);
+                if self.shop_hide_downloaded && is_downloaded {
+                    return None;
+                }
+                Some(ShopItem {
+                    name: s.name.clone().into(),
+                    url: s.url.clone().into(),
+                    source: s.category.clone().unwrap_or_default().into(),
+                    is_previewing: self.active_preview_url.as_deref() == Some(s.url.as_str()),
+                    is_downloaded,
+                })
+            })
+            .collect();
+
+        if self.shop_sort == 1 {
+            items.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        } else if self.shop_sort == 2 {
+            items.sort_by(|a, b| b.name.to_lowercase().cmp(&a.name.to_lowercase()));
+        }
+
+        ui.set_shop_visible_count(items.len() as i32);
+        ui.set_shop_sounds(ModelRc::new(VecModel::from(items)));
+    }
+
+    fn sync_toasts_model(&mut self, ui: &MainWindow) {
+        self.toasts.retain(|t| t.created_at.elapsed() < t.duration);
+        let items: Vec<ToastItem> = self
+            .toasts
+            .iter()
+            .map(|t| {
+                let elapsed = t.created_at.elapsed().as_secs_f32();
+                let total = t.duration.as_secs_f32().max(0.1);
+                let progress = (1.0 - elapsed / total).clamp(0.0, 1.0);
+                ToastItem {
+                    id: t.id,
+                    message: t.message.clone().into(),
+                    kind: t.kind,
+                    progress,
+                }
+            })
+            .collect();
+        ui.set_toasts(ModelRc::new(VecModel::from(items)));
     }
 }
 
-impl SoundpadApp {
-    // ========================================================================
-    // Вкладка 1: Треки (Soundboard)
-    // ========================================================================
-    fn render_tracks_tab(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            if TactileButton::new("+ добавить звук").accent().show(ui).clicked() {
+pub fn run(state: Arc<Mutex<AppState>>) -> Result<(), slint::PlatformError> {
+    let ui = MainWindow::new()?;
+    let ctrl = Rc::new(RefCell::new(Controller::new(state)));
+
+    // Начальное заполнение данными и автоопределение языка
+    let initial_lang = load_or_detect_lang();
+    ui.global::<I18n>().set_lang(initial_lang);
+    {
+        let mut c = ctrl.borrow_mut();
+        ui.set_master_volume(c.master_volume);
+        c.refresh_data(&ui);
+        c.sync_shop_model(&ui);
+        c.sync_toasts_model(&ui);
+    }
+
+    // --- Переключение вкладок ---
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let ui_weak = ui.as_weak();
+        ui.on_tab_changed(move |tab| {
+            if let Some(ui) = ui_weak.upgrade() {
+                if tab == 0 || tab == 2 || tab == 3 {
+                    ctrl.borrow_mut().refresh_data(&ui);
+                } else if tab == 1 {
+                    let mut c = ctrl.borrow_mut();
+                    if !c.shop_initialized {
+                        c.shop_initialized = true;
+                        let src = c.shop_source;
+                        let tx = c.async_tx.clone();
+                        ui.set_shop_loading(true);
+                        ui.set_shop_error("".into());
+                        thread::spawn(move || match fetch_shop_category(src, "trending") {
+                            Ok(sounds) => {
+                                let _ = tx.send(AsyncUiMessage::ShopSounds(sounds));
+                            }
+                            Err(e) => {
+                                let _ = tx.send(AsyncUiMessage::ShopError(e.to_string()));
+                            }
+                        });
+                    } else {
+                        c.sync_shop_model(&ui);
+                    }
+                }
+            }
+        });
+    }
+
+    // --- Мастер-громкость ---
+    {
+        let ctrl = Rc::clone(&ctrl);
+        ui.on_master_volume_changed(move |vol| {
+            let mut c = ctrl.borrow_mut();
+            c.master_volume = vol.clamp(0.0, 1.0);
+        });
+    }
+
+    // --- Стоп все ---
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let ui_weak = ui.as_weak();
+        ui.on_stop_all(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut c = ctrl.borrow_mut();
+                if let Ok(mut s) = c.state.lock() {
+                    s.player.stop_all();
+                }
+                c.active_preview_url = None;
+                c.push_toast("воспроизведение остановлено", 0);
+                c.sync_tracks_model(&ui);
+                c.sync_shop_model(&ui);
+                c.sync_toasts_model(&ui);
+            }
+        });
+    }
+
+    // --- Треки: добавить / поиск / play / stop / delete ---
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let ui_weak = ui.as_weak();
+        ui.on_add_track_clicked(move || {
+            if let Some(ui) = ui_weak.upgrade() {
                 if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Аудиофайлы (*.mp3, *.wav, *.ogg, *.flac)", &["mp3", "wav", "ogg", "flac"])
+                    .add_filter(
+                        "Аудиофайлы (*.mp3, *.wav, *.ogg, *.flac)",
+                        &["mp3", "wav", "ogg", "flac"],
+                    )
                     .pick_file()
                 {
                     let name = path
@@ -468,8 +405,9 @@ impl SoundpadApp {
                         .to_string();
                     let file_path = path.to_string_lossy().to_string();
 
-                    if let Ok(state) = self.state.lock() {
-                        let _ = state.db.add_track(&Track {
+                    let mut c = ctrl.borrow_mut();
+                    if let Ok(s) = c.state.lock() {
+                        let _ = s.db.add_track(&Track {
                             id: None,
                             name: name.clone(),
                             file_path,
@@ -478,738 +416,814 @@ impl SoundpadApp {
                             source: "local".to_string(),
                         });
                     }
-                    self.set_toast(format!("трек «{}» добавлен", name));
-                    self.refresh_data();
+                    c.push_toast(format!("трек «{}» добавлен", name), 1);
+                    c.refresh_data(&ui);
+                    c.sync_toasts_model(&ui);
                 }
             }
-
-            ui.add_space(8.0);
-
-            // Поле фильтрации звуков
-            ui.add(
-                TextEdit::singleline(&mut self.tracks_search)
-                    .hint_text(
-                        egui::RichText::new("поиск звуков...")
-                            .color(PAL_MUTED)
-                            .font(FontId::monospace(12.0)),
-                    )
-                    .font(FontId::monospace(12.0))
-                    .desired_width(220.0),
-            );
-
-            ui.label(
-                egui::RichText::new(format!("всего: {}", self.tracks.len()))
-                    .color(PAL_MUTED)
-                    .font(FontId::monospace(11.0)),
-            );
         });
+    }
 
-        ui.add_space(12.0);
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let ui_weak = ui.as_weak();
+        ui.on_tracks_search_changed(move |text| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut c = ctrl.borrow_mut();
+                c.tracks_search = text.to_string();
+                c.sync_tracks_model(&ui);
+            }
+        });
+    }
 
-        // Список карточек звуков
-        ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                let filter = self.tracks_search.trim().to_lowercase();
-                let filtered: Vec<Track> = self
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let ui_weak = ui.as_weak();
+        ui.on_tracks_source_filter_changed(move |mode| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut c = ctrl.borrow_mut();
+                c.tracks_source_filter = mode;
+                c.sync_tracks_model(&ui);
+            }
+        });
+    }
+
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let ui_weak = ui.as_weak();
+        ui.on_tracks_sort_changed(move |mode| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut c = ctrl.borrow_mut();
+                c.tracks_sort = mode;
+                c.sync_tracks_model(&ui);
+            }
+        });
+    }
+
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let ui_weak = ui.as_weak();
+        ui.on_tracks_only_bound_toggled(move |only_bound| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut c = ctrl.borrow_mut();
+                c.tracks_only_bound = only_bound;
+                c.sync_tracks_model(&ui);
+            }
+        });
+    }
+
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let ui_weak = ui.as_weak();
+        ui.on_play_track(move |id| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut c = ctrl.borrow_mut();
+                let vol = c.master_volume;
+                if let Some(track) = c.tracks.iter().find(|t| t.id == Some(id as i64)) {
+                    let path = track.file_path.clone();
+                    let play_err = c
+                        .state
+                        .lock()
+                        .ok()
+                        .and_then(|mut s| s.player.play(id as i64, &path, vol).err());
+                    if let Some(e) = play_err {
+                        c.push_toast(format!("ошибка воспроизведения: {}", e), 2);
+                    }
+                }
+                c.sync_tracks_model(&ui);
+                c.sync_toasts_model(&ui);
+            }
+        });
+    }
+
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let ui_weak = ui.as_weak();
+        ui.on_stop_track(move |id| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let c = ctrl.borrow();
+                if let Ok(mut s) = c.state.lock() {
+                    s.player.stop(id as i64);
+                }
+                c.sync_tracks_model(&ui);
+            }
+        });
+    }
+
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let ui_weak = ui.as_weak();
+        ui.on_delete_track(move |id| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut c = ctrl.borrow_mut();
+                if let Ok(s) = c.state.lock() {
+                    let _ = s.db.delete_track(id as i64);
+                    let _ = s.db.delete_bind_by_track(id as i64);
+                }
+                c.push_toast("трек удален", 0);
+                c.refresh_data(&ui);
+                c.sync_toasts_model(&ui);
+            }
+        });
+    }
+
+    // --- Бинды и захват клавиш ---
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let ui_weak = ui.as_weak();
+        ui.on_start_bind_capture(move |track_id| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut c = ctrl.borrow_mut();
+                c.capturing_track_id = Some(track_id as i64);
+                let name = c
                     .tracks
                     .iter()
-                    .filter(|t| filter.is_empty() || t.name.to_lowercase().contains(&filter))
-                    .cloned()
-                    .collect();
+                    .find(|t| t.id == Some(track_id as i64))
+                    .map(|t| t.name.clone())
+                    .unwrap_or_else(|| "звук".to_string());
+                ui.set_capturing_track_name(name.into());
+                ui.set_capturing_bind(true);
+            }
+        });
+    }
 
-                if filtered.is_empty() {
-                    ui.add_space(40.0);
-                    ui.vertical_centered(|ui| {
-                        ui.label(
-                            egui::RichText::new("нет звуков в библиотеке")
-                                .color(PAL_MUTED)
-                                .font(FontId::monospace(14.0)),
-                        );
-                        ui.label(
-                            egui::RichText::new("добавьте аудиофайл через кнопку «+ добавить звук» или скачайте из вкладки «магазин»")
-                                .color(PAL_MUTED)
-                                .font(FontId::monospace(11.0)),
-                        );
-                    });
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let ui_weak = ui.as_weak();
+        ui.on_cancel_bind_capture(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                ctrl.borrow_mut().capturing_track_id = None;
+                ui.set_capturing_bind(false);
+            }
+        });
+    }
+
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let ui_weak = ui.as_weak();
+        ui.on_key_captured(move |text, ctrl_mod, shift_mod, alt_mod, meta_mod| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut c = ctrl.borrow_mut();
+                let Some(track_id) = c.capturing_track_id.take() else {
+                    ui.set_capturing_bind(false);
+                    return;
+                };
+                ui.set_capturing_bind(false);
+
+                let key_str = text.to_string();
+                let ch = key_str.chars().next();
+
+                // Escape, Delete, Backspace очищают бинд
+                if matches!(ch, Some('\u{001b}') | Some('\u{007f}') | Some('\u{0008}')) {
+                    if let Ok(s) = c.state.lock() {
+                        let _ = s.db.delete_bind_by_track(track_id);
+                    }
+                    c.push_toast("бинд очищен", 0);
+                    c.refresh_data(&ui);
+                    c.sync_toasts_model(&ui);
                     return;
                 }
 
-                let mut to_play: Option<(i64, String, f32)> = None;
-                let mut to_stop: Option<i64> = None;
-                let mut to_delete: Option<i64> = None;
-                let mut to_bind: Option<i64> = None;
-
-                for track in filtered {
-                    let track_id = track.id.unwrap_or(0);
-                    let track_name = track.name.clone();
-                    let file_path = track.file_path.clone();
-
-                    // Ищем назначенный хоткей
-                    let bound_key = self.binds.iter().find(|b| b.track_id == track_id);
-
-                    // Проверяем статус воспроизведения
-                    let is_playing = if let Ok(state) = self.state.lock() {
-                        state.player.is_playing(track_id)
-                    } else {
-                        false
-                    };
-
-                    // Карточка трека по канону Kinetix: фон PAL_CARD, R_BASE = 8px, граница 1px
-                    egui::Frame {
-                        fill: PAL_CARD,
-                        inner_margin: egui::Margin::symmetric(14, 10),
-                        corner_radius: CornerRadius::same(R_BASE),
-                        stroke: Stroke::new(
-                            1.0_f32,
-                            if is_playing { PAL_GREEN } else { PAL_LINE },
-                        ),
-                        ..Default::default()
+                let keyval = slint_key_to_evdev(&key_str);
+                if keyval != 0 {
+                    let mut modifiers = 0u32;
+                    if ctrl_mod {
+                        modifiers |= 1;
                     }
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            // Кнопка Play / Stop
-                            if is_playing {
-                                if TactileButton::new("■").danger().min_size(Vec2::new(32.0, 32.0)).show(ui).clicked() {
-                                    to_stop = Some(track_id);
-                                }
-                            } else {
-                                if TactileButton::new("▶").green().min_size(Vec2::new(32.0, 32.0)).show(ui).clicked() {
-                                    to_play = Some((track_id, file_path.clone(), self.master_volume));
-                                }
-                            }
-
-                            ui.add_space(8.0);
-
-                            // Название звука + живой анимированный эквалайзер
-                            ui.vertical(|ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        egui::RichText::new(&track_name)
-                                            .color(if is_playing { PAL_GREEN } else { PAL_TEXT })
-                                            .font(FontId::monospace(13.0))
-                                            .strong(),
-                                    );
-                                    if is_playing {
-                                        ui.add_space(8.0);
-                                        let (eq_rect, _) = ui.allocate_exact_size(Vec2::new(28.0, 14.0), Sense::hover());
-                                        draw_animated_equalizer(ui.painter(), eq_rect, self.audio_phase, PAL_GREEN);
-                                    }
-                                });
-                                ui.label(
-                                    egui::RichText::new(&file_path)
-                                        .color(PAL_MUTED)
-                                        .font(FontId::monospace(9.0)),
-                                );
-                            });
-
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                // Кнопка удаления
-                                if TactileButton::new("✕").danger().min_size(Vec2::new(26.0, 26.0)).show(ui).clicked() {
-                                    to_delete = Some(track_id);
-                                }
-
-                                ui.add_space(8.0);
-
-                                // Бейдж хоткея
-                                let badge_label = match bound_key {
-                                    Some(b) => format!("[{}]", format_key(b.keyval, b.modifiers)),
-                                    None => "[+ бинд]".to_string(),
-                                };
-
-                                if TactileButton::new(badge_label)
-                                    .min_size(Vec2::new(50.0, 26.0))
-                                    .show(ui)
-                                    .clicked()
-                                {
-                                    to_bind = Some(track_id);
-                                }
-                            });
+                    if shift_mod {
+                        modifiers |= 2;
+                    }
+                    if alt_mod {
+                        modifiers |= 4;
+                    }
+                    if meta_mod {
+                        modifiers |= 8;
+                    }
+                    if let Ok(s) = c.state.lock() {
+                        let _ = s.db.delete_bind_by_track(track_id);
+                        let _ = s.db.add_bind(&Bind {
+                            id: None,
+                            track_id,
+                            keyval,
+                            modifiers,
                         });
-                    });
-
-                    ui.add_space(6.0);
-                }
-
-                // Обработка действий со звуками
-                if let Some((id, path, vol)) = to_play {
-                    if let Ok(mut state) = self.state.lock() {
-                        let _ = state.player.play(id, &path, vol);
                     }
-                }
-                if let Some(id) = to_stop {
-                    if let Ok(mut state) = self.state.lock() {
-                        let _ = state.player.stop(id);
-                    }
-                }
-                if let Some(id) = to_delete {
-                    if let Ok(state) = self.state.lock() {
-                        let _ = state.db.delete_track(id);
-                        let _ = state.db.delete_bind_by_track(id);
-                    }
-                    self.set_toast("трек удален");
-                    self.refresh_data();
-                }
-                if let Some(id) = to_bind {
-                    self.binding_track_id = Some(id);
-                }
-            });
-    }
-
-    // ========================================================================
-    // Вкладка 2: Магазин (MyInstants онлайн)
-    // ========================================================================
-    fn render_shop_tab(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            let search_edit = ui.add(
-                TextEdit::singleline(&mut self.shop_search)
-                    .hint_text(
-                        egui::RichText::new("поиск на myinstants...")
-                            .color(PAL_MUTED)
-                            .font(FontId::monospace(12.0)),
-                    )
-                    .font(FontId::monospace(12.0))
-                    .desired_width(280.0),
-            );
-
-            let trigger_search = search_edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-
-            if TactileButton::new("найти").accent().show(ui).clicked() || trigger_search {
-                self.trigger_shop_search(self.shop_search.clone(), false);
-            }
-
-            ui.add_space(12.0);
-
-            // Быстрые категории звуков
-            let categories = [
-                ("тренды", "/en/index/us/"),
-                ("мемы", "/en/categories/memes/"),
-                ("игры", "/en/categories/games/"),
-                ("аниме", "/en/categories/anime%20&%20manga/"),
-                ("музыка", "/en/categories/music/"),
-            ];
-
-            for (cat_name, cat_path) in categories {
-                if TactileButton::new(cat_name).min_size(Vec2::new(45.0, 26.0)).show(ui).clicked() {
-                    self.trigger_shop_category(cat_path.to_string());
+                    c.push_toast(
+                        format!("хоткей {} привязан", format_key(keyval, modifiers)),
+                        1,
+                    );
+                    c.refresh_data(&ui);
+                    c.sync_toasts_model(&ui);
                 }
             }
         });
+    }
 
-        ui.add_space(12.0);
-
-        if self.shop_loading {
-            ui.vertical_centered(|ui| {
-                ui.add_space(30.0);
-                ui.label(
-                    egui::RichText::new("загрузка звуков с myinstants...")
-                        .color(PAL_ACCENT)
-                        .font(FontId::monospace(13.0)),
-                );
-            });
-            return;
-        }
-
-        if let Some(ref err) = self.shop_error {
-            ui.vertical_centered(|ui| {
-                ui.add_space(20.0);
-                ui.label(
-                    egui::RichText::new(format!("ошибка загрузки: {}", err))
-                        .color(PAL_DANGER)
-                        .font(FontId::monospace(12.0)),
-                );
-            });
-            return;
-        }
-
-        // Список найденных звуков
-        ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if self.shop_sounds.is_empty() {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(40.0);
-                        ui.label(
-                            egui::RichText::new("введите запрос или выберите категорию для поиска")
-                                .color(PAL_MUTED)
-                                .font(FontId::monospace(13.0)),
-                        );
-                    });
-                    return;
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let ui_weak = ui.as_weak();
+        ui.on_delete_bind(move |bind_id| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut c = ctrl.borrow_mut();
+                if let Ok(s) = c.state.lock() {
+                    let _ = s.db.delete_bind(bind_id as i64);
                 }
+                c.push_toast("бинд удален", 0);
+                c.refresh_data(&ui);
+                c.sync_toasts_model(&ui);
+            }
+        });
+    }
 
-                let mut to_preview: Option<String> = None;
-                let mut to_download: Option<ShopSound> = None;
+    // --- Магазин: myinstants, myinstants ru, voicemod tuna ---
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let ui_weak = ui.as_weak();
+        ui.on_shop_filter_changed(move |text| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut c = ctrl.borrow_mut();
+                c.shop_filter = text.to_string();
+                c.sync_shop_model(&ui);
+            }
+        });
+    }
 
-                for sound in &self.shop_sounds {
-                    let sound_clone = sound.clone();
-                    let url = sound.url.clone();
-                    let is_previewing = self.active_preview_url.as_ref() == Some(&url);
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let ui_weak = ui.as_weak();
+        ui.on_shop_sort_changed(move |mode| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut c = ctrl.borrow_mut();
+                c.shop_sort = mode;
+                c.sync_shop_model(&ui);
+            }
+        });
+    }
 
-                    egui::Frame {
-                        fill: PAL_CARD,
-                        inner_margin: egui::Margin::symmetric(14, 10),
-                        corner_radius: CornerRadius::same(R_BASE),
-                        stroke: Stroke::new(
-                            1.0_f32,
-                            if is_previewing { PAL_GREEN } else { PAL_LINE },
-                        ),
-                        ..Default::default()
-                    }
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            // Предпрослушивание
-                            if is_previewing {
-                                if TactileButton::new("■").danger().min_size(Vec2::new(32.0, 32.0)).show(ui).clicked() {
-                                    to_preview = Some(String::new());
-                                }
-                            } else {
-                                if TactileButton::new("▶").green().min_size(Vec2::new(32.0, 32.0)).show(ui).clicked() {
-                                    to_preview = Some(url);
-                                }
-                            }
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let ui_weak = ui.as_weak();
+        ui.on_shop_hide_downloaded_toggled(move |hide| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut c = ctrl.borrow_mut();
+                c.shop_hide_downloaded = hide;
+                c.sync_shop_model(&ui);
+            }
+        });
+    }
 
-                            ui.add_space(8.0);
-
-                            ui.vertical(|ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        egui::RichText::new(&sound.name)
-                                            .color(if is_previewing { PAL_GREEN } else { PAL_TEXT })
-                                            .font(FontId::monospace(13.0))
-                                            .strong(),
-                                    );
-                                    if is_previewing {
-                                        ui.add_space(8.0);
-                                        let (eq_rect, _) = ui.allocate_exact_size(Vec2::new(26.0, 14.0), Sense::hover());
-                                        draw_animated_equalizer(ui.painter(), eq_rect, self.audio_phase, PAL_GREEN);
-                                    }
-                                });
-                            });
-
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if TactileButton::new("[скачать]").accent().min_size(Vec2::new(75.0, 26.0)).show(ui).clicked() {
-                                    to_download = Some(sound_clone);
-                                }
-                            });
-                        });
-                    });
-
-                    ui.add_space(6.0);
-                }
-
-                // Обработка предпрослушивания
-                if let Some(preview_url) = to_preview {
-                    if preview_url.is_empty() {
-                        if let Ok(mut state) = self.state.lock() {
-                            state.player.stop(999999);
-                        }
-                        self.active_preview_url = None;
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let ui_weak = ui.as_weak();
+        ui.on_shop_refresh_clicked(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                let q = ui.get_shop_search().trim().to_string();
+                let (src, tx) = {
+                    let c = ctrl.borrow();
+                    (c.shop_source, c.async_tx.clone())
+                };
+                ui.set_shop_loading(true);
+                ui.set_shop_error("".into());
+                thread::spawn(move || {
+                    let res = if q.is_empty() {
+                        fetch_shop_category(src, "trending")
                     } else {
-                        self.active_preview_url = Some(preview_url.clone());
-                        let tx = self.async_tx.clone();
-                        thread::spawn(move || {
-                            if let Ok(client) = crate::shop::myinstants::MyInstantsClient::new() {
-                                if let Ok(mp3_url) = client.get_sound_mp3_url(&preview_url) {
-                                    // Проигрываем превью
-                                }
-                            }
-                        });
+                        fetch_shop_search(src, &q)
+                    };
+                    match res {
+                        Ok(sounds) => {
+                            let _ = tx.send(AsyncUiMessage::ShopSounds(sounds));
+                        }
+                        Err(e) => {
+                            let _ = tx.send(AsyncUiMessage::ShopError(e.to_string()));
+                        }
                     }
-                }
+                });
+            }
+        });
+    }
 
-                // Обработка скачивания
-                if let Some(sound) = to_download {
-                    self.set_toast(format!("скачивание «{}»...", sound.name));
-                    let state = self.state.clone();
-                    let tx = self.async_tx.clone();
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let ui_weak = ui.as_weak();
+        ui.on_shop_source_changed(move |src| {
+            ctrl.borrow_mut().shop_source = src;
+            if let Some(ui) = ui_weak.upgrade() {
+                let q = ui.get_shop_search().trim().to_string();
+                let tx = ctrl.borrow().async_tx.clone();
+                ui.set_shop_loading(true);
+                ui.set_shop_error("".into());
+                thread::spawn(move || {
+                    let res = if q.is_empty() {
+                        fetch_shop_category(src, "trending")
+                    } else {
+                        fetch_shop_search(src, &q)
+                    };
+                    match res {
+                        Ok(sounds) => {
+                            let _ = tx.send(AsyncUiMessage::ShopSounds(sounds));
+                        }
+                        Err(e) => {
+                            let _ = tx.send(AsyncUiMessage::ShopError(e.to_string()));
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let ui_weak = ui.as_weak();
+        ui.on_shop_search_submitted(move |query| {
+            let q = query.trim().to_string();
+            if q.is_empty() {
+                return;
+            }
+            if let Some(ui) = ui_weak.upgrade() {
+                let src = ctrl.borrow().shop_source;
+                ui.set_shop_loading(true);
+                ui.set_shop_error("".into());
+                let tx = ctrl.borrow().async_tx.clone();
+                thread::spawn(move || match fetch_shop_search(src, &q) {
+                    Ok(sounds) => {
+                        let _ = tx.send(AsyncUiMessage::ShopSounds(sounds));
+                    }
+                    Err(e) => {
+                        let _ = tx.send(AsyncUiMessage::ShopError(e.to_string()));
+                    }
+                });
+            }
+        });
+    }
+
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let ui_weak = ui.as_weak();
+        ui.on_shop_category_clicked(move |cat| {
+            let c_name = cat.to_string();
+            if let Some(ui) = ui_weak.upgrade() {
+                let src = ctrl.borrow().shop_source;
+                ui.set_shop_loading(true);
+                ui.set_shop_error("".into());
+                let tx = ctrl.borrow().async_tx.clone();
+                thread::spawn(move || match fetch_shop_category(src, &c_name) {
+                    Ok(sounds) => {
+                        let _ = tx.send(AsyncUiMessage::ShopSounds(sounds));
+                    }
+                    Err(e) => {
+                        let _ = tx.send(AsyncUiMessage::ShopError(e.to_string()));
+                    }
+                });
+            }
+        });
+    }
+
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let ui_weak = ui.as_weak();
+        ui.on_shop_preview_toggle(move |url| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut c = ctrl.borrow_mut();
+                let u = url.to_string();
+                if c.active_preview_url.as_deref() == Some(u.as_str()) {
+                    if let Ok(mut s) = c.state.lock() {
+                        s.player.stop(999999);
+                    }
+                    c.active_preview_url = None;
+                } else {
+                    c.active_preview_url = Some(u.clone());
+                    let state = Arc::clone(&c.state);
+                    let tx = c.async_tx.clone();
                     thread::spawn(move || {
-                        download_and_add_sound(sound, state, tx);
+                        match crate::shop::myinstants::MyInstantsClient::new() {
+                            Ok(client) => {
+                                let direct = if is_direct_audio_url(&u) {
+                                    Ok(u.clone())
+                                } else {
+                                    client.get_sound_mp3_url(&u)
+                                };
+                                match direct {
+                                    Ok(mp3_url) => {
+                                        let preview_path = std::env::temp_dir().join("soundpaad_preview.mp3");
+                                        if let Err(e) = client.download_sound(&mp3_url, &preview_path) {
+                                            let _ = tx.send(AsyncUiMessage::Toast(
+                                                format!("ошибка предпрослушивания: {}", e),
+                                                2,
+                                            ));
+                                            return;
+                                        }
+                                        if let Ok(mut s) = state.lock() {
+                                            let _ = s.player.play(
+                                                999999,
+                                                &preview_path.to_string_lossy(),
+                                                0.9,
+                                            );
+                                        }
+                                    }
+                                    Err(e) => {
+                                        let _ = tx.send(AsyncUiMessage::Toast(
+                                            format!("ошибка ссылки превью: {}", e),
+                                            2,
+                                        ));
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                let _ = tx.send(AsyncUiMessage::Toast(
+                                    format!("ошибка клиента превью: {}", e),
+                                    2,
+                                ));
+                            }
+                        }
                     });
                 }
-            });
+                c.sync_shop_model(&ui);
+            }
+        });
     }
 
-    fn trigger_shop_search(&mut self, query: String, _is_category: bool) {
-        if query.trim().is_empty() {
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let ui_weak = ui.as_weak();
+        ui.on_shop_download_clicked(move |name, url| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut c = ctrl.borrow_mut();
+                let sound = ShopSound {
+                    name: name.to_string(),
+                    url: url.to_string(),
+                    category: None,
+                };
+                c.push_toast(format!("скачивание «{}»...", sound.name), 0);
+                c.sync_toasts_model(&ui);
+                let state = Arc::clone(&c.state);
+                let tx = c.async_tx.clone();
+                thread::spawn(move || {
+                    download_and_add_sound(sound, state, tx);
+                });
+            }
+        });
+    }
+
+    // --- Настройки ---
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let ui_weak = ui.as_weak();
+        ui.on_recreate_virtual_mic(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut c = ctrl.borrow_mut();
+                if let Ok(mut s) = c.state.lock() {
+                    let _ = s.virtual_mic.create();
+                    let sink = s.virtual_mic.sink_name().to_string();
+                    s.player.set_virtual_mic_sink(&sink);
+                }
+                c.push_toast("виртуальный микрофон пересоздан", 1);
+                c.refresh_data(&ui);
+                c.sync_toasts_model(&ui);
+            }
+        });
+    }
+
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let ui_weak = ui.as_weak();
+        ui.on_mic_source_selected(move |idx| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut c = ctrl.borrow_mut();
+                if let Some(src) = c.input_sources.get(idx as usize).cloned() {
+                    c.selected_source = src.clone();
+                    if let Ok(mut s) = c.state.lock() {
+                        s.player.set_real_mic_source(&src);
+                    }
+                    c.push_toast(format!("выбран микрофон: {}", src), 0);
+                    c.sync_toasts_model(&ui);
+                }
+            }
+        });
+    }
+
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let ui_weak = ui.as_weak();
+        ui.on_toggle_passthrough(move |enable| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut c = ctrl.borrow_mut();
+                let mut source = c.selected_source.clone();
+                if source.is_empty() {
+                    let ui_idx = ui.get_selected_source_index();
+                    if ui_idx >= 0 {
+                        if let Some(s) = c.input_sources.get(ui_idx as usize).cloned() {
+                            source = s;
+                        }
+                    }
+                }
+                if source.is_empty() {
+                    if let Some(first) = c.input_sources.first().cloned() {
+                        source = first;
+                    }
+                }
+                c.selected_source = source.clone();
+
+                let mut err_msg = None;
+                if let Ok(mut s) = c.state.lock() {
+                    if enable {
+                        if !source.is_empty() {
+                            s.player.set_real_mic_source(&source);
+                        }
+                        if let Err(e) = s.player.start_mic_passthrough(&source) {
+                            err_msg = Some(e.to_string());
+                        }
+                    } else {
+                        s.player.stop_mic_passthrough();
+                    }
+                }
+                if let Some(e) = err_msg {
+                    c.push_toast(format!("ошибка микрофона: {}", e), 2);
+                }
+                c.refresh_data(&ui);
+                c.sync_toasts_model(&ui);
+            }
+        });
+    }
+
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let ui_weak = ui.as_weak();
+        ui.on_toggle_speakers(move |enable| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut c = ctrl.borrow_mut();
+                if let Ok(mut s) = c.state.lock() {
+                    s.player.set_play_to_speakers(enable);
+                }
+                c.push_toast(
+                    format!("наушники: {}", if enable { "вкл" } else { "выкл" }),
+                    0,
+                );
+                c.sync_toasts_model(&ui);
+            }
+        });
+    }
+
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let ui_weak = ui.as_weak();
+        ui.on_language_changed(move |lang| {
+            save_lang(lang);
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.global::<I18n>().set_lang(lang);
+                let mut c = ctrl.borrow_mut();
+                let msg = match lang {
+                    1 => "language switched to english",
+                    2 => "语言已切换为简体中文",
+                    _ => "язык переключен на русский",
+                };
+                c.push_toast(msg, 1);
+                c.sync_toasts_model(&ui);
+            }
+        });
+    }
+
+    // --- Закрытие тоста ---
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let ui_weak = ui.as_weak();
+        ui.on_dismiss_toast(move |id| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut c = ctrl.borrow_mut();
+                c.toasts.retain(|t| t.id != id);
+                c.sync_toasts_model(&ui);
+            }
+        });
+    }
+
+    // --- Таймер UI (30 FPS для прогрессбаров, эквалайзера и async-сообщений) ---
+    let timer = Timer::default();
+    let timer_ctrl = Rc::clone(&ctrl);
+    let timer_ui = ui.as_weak();
+    timer.start(TimerMode::Repeated, Duration::from_millis(33), move || {
+        let Some(ui) = timer_ui.upgrade() else {
             return;
-        }
-        self.shop_loading = true;
-        self.shop_error = None;
-        let tx = self.async_tx.clone();
+        };
+        let mut c = timer_ctrl.borrow_mut();
+        c.audio_phase += 0.25;
+        ui.set_audio_phase(c.audio_phase);
 
-        thread::spawn(move || {
-            match crate::shop::myinstants::MyInstantsClient::new() {
-                Ok(client) => match client.search(&query) {
-                    Ok(sounds) => {
-                        let _ = tx.send(AsyncUiMessage::ShopSounds(sounds));
-                    }
-                    Err(e) => {
-                        let _ = tx.send(AsyncUiMessage::ShopError(e.to_string()));
-                    }
-                },
-                Err(e) => {
-                    let _ = tx.send(AsyncUiMessage::ShopError(e.to_string()));
+        // Async-сообщения из фоновых потоков
+        let mut changed_shop = false;
+        let mut refresh_needed = false;
+        while let Ok(msg) = c.async_rx.try_recv() {
+            match msg {
+                AsyncUiMessage::ShopSounds(sounds) => {
+                    c.shop_sounds = sounds;
+                    ui.set_shop_loading(false);
+                    ui.set_shop_error("".into());
+                    changed_shop = true;
+                }
+                AsyncUiMessage::ShopError(err) => {
+                    ui.set_shop_loading(false);
+                    ui.set_shop_error(err.into());
+                }
+                AsyncUiMessage::TrackDownloaded(name) => {
+                    c.push_toast(format!("звук «{}» скачан и добавлен", name), 1);
+                    refresh_needed = true;
+                }
+                AsyncUiMessage::Toast(text, kind) => {
+                    c.push_toast(text, kind);
                 }
             }
-        });
-    }
-
-    fn trigger_shop_category(&mut self, path: String) {
-        self.shop_loading = true;
-        self.shop_error = None;
-        let tx = self.async_tx.clone();
-
-        thread::spawn(move || {
-            match crate::shop::myinstants::MyInstantsClient::new() {
-                Ok(client) => match client.get_sounds(&path) {
-                    Ok(sounds) => {
-                        let _ = tx.send(AsyncUiMessage::ShopSounds(sounds));
-                    }
-                    Err(e) => {
-                        let _ = tx.send(AsyncUiMessage::ShopError(e.to_string()));
-                    }
-                },
-                Err(e) => {
-                    let _ = tx.send(AsyncUiMessage::ShopError(e.to_string()));
-                }
-            }
-        });
-    }
-
-    // ========================================================================
-    // Вкладка 3: Бинды (Горячие клавиши)
-    // ========================================================================
-    fn render_binds_tab(&mut self, ui: &mut Ui) {
-        ui.label(
-            egui::RichText::new("назначенные горячие клавиши")
-                .color(PAL_TEXT)
-                .font(FontId::monospace(14.0))
-                .strong(),
-        );
-        ui.label(
-            egui::RichText::new("нажмите на звук во вкладке «треки», чтобы назначить или переназначить бинд")
-                .color(PAL_MUTED)
-                .font(FontId::monospace(11.0)),
-        );
-
-        ui.add_space(14.0);
-
-        ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if self.binds.is_empty() {
-                    ui.add_space(30.0);
-                    ui.vertical_centered(|ui| {
-                        ui.label(
-                            egui::RichText::new("нет активных биндов")
-                                .color(PAL_MUTED)
-                                .font(FontId::monospace(13.0)),
-                        );
-                    });
-                    return;
-                }
-
-                let mut to_delete_bind: Option<i64> = None;
-
-                for bind in &self.binds {
-                    let bind_id = bind.id.unwrap_or(0);
-                    let track_name = self
-                        .tracks
-                        .iter()
-                        .find(|t| t.id == Some(bind.track_id))
-                        .map(|t| t.name.clone())
-                        .unwrap_or_else(|| "неизвестный трек".to_string());
-
-                    let key_str = format_key(bind.keyval, bind.modifiers);
-
-                    egui::Frame {
-                        fill: PAL_CARD,
-                        inner_margin: egui::Margin::symmetric(14, 10),
-                        corner_radius: CornerRadius::same(R_BASE),
-                        stroke: Stroke::new(1.0_f32, PAL_LINE),
-                        ..Default::default()
-                    }
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            hotkey_badge(ui, &format!("[{}]", key_str), true);
-
-                            ui.label(
-                                egui::RichText::new(" -> ")
-                                    .color(PAL_MUTED)
-                                    .font(FontId::monospace(13.0)),
-                            );
-
-                            ui.label(
-                                egui::RichText::new(&track_name)
-                                    .color(PAL_TEXT)
-                                    .font(FontId::monospace(13.0)),
-                            );
-
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if TactileButton::new("удалить").danger().min_size(Vec2::new(70.0, 26.0)).show(ui).clicked() {
-                                    to_delete_bind = Some(bind_id);
-                                }
-                            });
-                        });
-                    });
-
-                    ui.add_space(6.0);
-                }
-
-                if let Some(id) = to_delete_bind {
-                    if let Ok(state) = self.state.lock() {
-                        let _ = state.db.delete_bind(id);
-                    }
-                    self.set_toast("бинд удален");
-                    self.refresh_data();
-                }
-            });
-    }
-
-    // ========================================================================
-    // Вкладка 4: Настройки (Аудио, Виртуальный микрофон, Passthrough)
-    // ========================================================================
-    fn render_settings_tab(&mut self, ui: &mut Ui) {
-        ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                // Карточка: Виртуальный микрофон
-                egui::Frame {
-                    fill: PAL_CARD,
-                    inner_margin: egui::Margin::same(14),
-                    corner_radius: CornerRadius::same(R_BASE),
-                    stroke: Stroke::new(1.0_f32, PAL_LINE),
-                    ..Default::default()
-                }
-                .show(ui, |ui| {
-                    ui.label(
-                        egui::RichText::new("виртуальный микрофон (soundpad_mic)")
-                            .color(PAL_ACCENT)
-                            .font(FontId::monospace(13.0))
-                            .strong(),
-                    );
-                    ui.add_space(6.0);
-
-                    let (server_str, active_str) = if let Ok(state) = self.state.lock() {
-                        let s = match state.virtual_mic.server() {
-                            crate::audio::virtual_mic::AudioServer::PipeWire => "pipewire",
-                            crate::audio::virtual_mic::AudioServer::PulseAudio => "pulseaudio",
-                        };
-                        let act = if state.virtual_mic.is_active() {
-                            "активен"
-                        } else {
-                            "неактивен"
-                        };
-                        (s, act)
-                    } else {
-                        ("pipewire", "неактивен")
-                    };
-
-                    ui.label(
-                        egui::RichText::new(format!("аудиосервер: {} | статус: [{}]", server_str, active_str))
-                            .color(PAL_TEXT)
-                            .font(FontId::monospace(12.0)),
-                    );
-
-                    ui.add_space(8.0);
-                    if TactileButton::new("пересоздать микрофон").show(ui).clicked() {
-                        if let Ok(mut state) = self.state.lock() {
-                            let _ = state.virtual_mic.create();
-                            let sink = state.virtual_mic.sink_name().to_string();
-                            state.player.set_virtual_mic_sink(&sink);
-                        }
-                        self.set_toast("виртуальный микрофон пересоздан");
-                        self.refresh_data();
-                    }
-                });
-
-                ui.add_space(12.0);
-
-                // Карточка: Реальный микрофон и сквозной режим (Passthrough)
-                egui::Frame {
-                    fill: PAL_CARD,
-                    inner_margin: egui::Margin::same(14),
-                    corner_radius: CornerRadius::same(R_BASE),
-                    stroke: Stroke::new(1.0_f32, PAL_LINE),
-                    ..Default::default()
-                }
-                .show(ui, |ui| {
-                    ui.label(
-                        egui::RichText::new("наложение реального микрофона (passthrough)")
-                            .color(PAL_ACCENT)
-                            .font(FontId::monospace(13.0))
-                            .strong(),
-                    );
-                    ui.label(
-                        egui::RichText::new("голос с реального микрофона подмешивается в виртуальный микрофон")
-                            .color(PAL_MUTED)
-                            .font(FontId::monospace(11.0)),
-                    );
-                    ui.add_space(8.0);
-
-                    // Выбор микрофона из списка
-                    ui.label(
-                        egui::RichText::new("выберите микрофон:")
-                            .color(PAL_MUTED)
-                            .font(FontId::monospace(11.0)),
-                    );
-
-                    let mut source_changed = false;
-                    let current = self.selected_source.clone();
-
-                    egui::ComboBox::from_id_salt("mic_select")
-                        .width(320.0)
-                        .selected_text(
-                            egui::RichText::new(if current.is_empty() { "не выбран" } else { &current })
-                                .font(FontId::monospace(12.0)),
-                        )
-                        .show_ui(ui, |ui| {
-                            for src in &self.input_sources {
-                                let is_sel = src == &current;
-                                if ui.selectable_label(is_sel, egui::RichText::new(src).font(FontId::monospace(11.0))).clicked() {
-                                    self.selected_source = src.clone();
-                                    source_changed = true;
-                                }
-                            }
-                        });
-
-                    if source_changed {
-                        if self.mic_passthrough_enabled {
-                            if let Ok(mut state) = self.state.lock() {
-                                let _ = state.player.start_mic_passthrough(&self.selected_source);
-                            }
-                        }
-                        self.set_toast(format!("выбран микрофон: {}", self.selected_source));
-                    }
-
-                    ui.add_space(10.0);
-
-                    // Тумблер Passthrough
-                    let pt_label = if self.mic_passthrough_enabled {
-                        "сквозной микрофон: [включен]"
-                    } else {
-                        "сквозной микрофон: [выключен]"
-                    };
-
-                    let pt_btn = if self.mic_passthrough_enabled {
-                        TactileButton::new(pt_label).accent()
-                    } else {
-                        TactileButton::new(pt_label)
-                    };
-
-                    if pt_btn.show(ui).clicked() {
-                        self.mic_passthrough_enabled = !self.mic_passthrough_enabled;
-                        if let Ok(mut state) = self.state.lock() {
-                            if self.mic_passthrough_enabled {
-                                let _ = state.player.start_mic_passthrough(&self.selected_source);
-                            } else {
-                                state.player.stop_mic_passthrough();
-                            }
-                        }
-                        self.refresh_data();
-                    }
-                });
-
-                ui.add_space(12.0);
-
-                // Карточка: Вывод в наушники (Speakers)
-                egui::Frame {
-                    fill: PAL_CARD,
-                    inner_margin: egui::Margin::same(14),
-                    corner_radius: CornerRadius::same(R_BASE),
-                    stroke: Stroke::new(1.0_f32, PAL_LINE),
-                    ..Default::default()
-                }
-                .show(ui, |ui| {
-                    ui.label(
-                        egui::RichText::new("вывод звуков в наушники")
-                            .color(PAL_ACCENT)
-                            .font(FontId::monospace(13.0))
-                            .strong(),
-                    );
-                    ui.label(
-                        egui::RichText::new("воспроизводить звуки не только в микрофон, но и в ваши наушники")
-                            .color(PAL_MUTED)
-                            .font(FontId::monospace(11.0)),
-                    );
-                    ui.add_space(8.0);
-
-                    let spk_label = if self.play_to_speakers {
-                        "наушники: [включены]"
-                    } else {
-                        "наушники: [выключены]"
-                    };
-
-                    let spk_btn = if self.play_to_speakers {
-                        TactileButton::new(spk_label).accent()
-                    } else {
-                        TactileButton::new(spk_label)
-                    };
-
-                    if spk_btn.show(ui).clicked() {
-                        self.play_to_speakers = !self.play_to_speakers;
-                        if let Ok(mut state) = self.state.lock() {
-                            state.player.set_play_to_speakers(self.play_to_speakers);
-                        }
-                        self.set_toast(format!("наушники: {}", if self.play_to_speakers { "вкл" } else { "выкл" }));
-                    }
-                });
-            });
-    }
-}
-
-// ============================================================================
-// Вспомогательные функции
-// ============================================================================
-
-/// Экран перехвата комбинации клавиш (Overlay)
-fn render_bind_capture_overlay(ui: &mut Ui, track_id: i64, tracks: &[Track]) {
-    let track_name = tracks
-        .iter()
-        .find(|t| t.id == Some(track_id))
-        .map(|t| t.name.as_str())
-        .unwrap_or("звук");
-
-    ui.vertical_centered(|ui| {
-        ui.add_space(60.0);
-
-        egui::Frame {
-            fill: PAL_CARD,
-            inner_margin: egui::Margin::same(24),
-            corner_radius: CornerRadius::same(R_BASE),
-            stroke: Stroke::new(1.0_f32, PAL_ACCENT),
-            ..Default::default()
         }
-        .show(ui, |ui| {
-            ui.label(
-                egui::RichText::new("назначение горячей клавиши")
-                    .color(PAL_ACCENT)
-                    .font(FontId::monospace(16.0))
-                    .strong(),
-            );
-            ui.add_space(10.0);
-            ui.label(
-                egui::RichText::new(format!("трек: «{}»", track_name))
-                    .color(PAL_TEXT)
-                    .font(FontId::monospace(13.0)),
-            );
-            ui.add_space(14.0);
-            ui.label(
-                egui::RichText::new("нажмите любую клавишу (f1-f12, numpad, цифры, буквы, с ctrl/alt/shift)...")
-                    .color(PAL_MUTED)
-                    .font(FontId::monospace(12.0)),
-            );
-            ui.label(
-                egui::RichText::new("[del или esc для очистки бинда]")
-                    .color(PAL_MUTED)
-                    .font(FontId::monospace(11.0)),
-            );
-        });
+        if changed_shop {
+            c.sync_shop_model(&ui);
+        }
+        if refresh_needed {
+            c.refresh_data(&ui);
+            c.sync_shop_model(&ui);
+        }
+
+        // Обновляем тосты (прогрессбар и автоудаление)
+        if !c.toasts.is_empty() {
+            c.sync_toasts_model(&ui);
+        }
+
+        // Периодическое обновление статусов каждые 2 секунды
+        if c.last_refresh.elapsed() > Duration::from_secs(2) {
+            c.last_refresh = Instant::now();
+            c.sync_tracks_model(&ui);
+        }
     });
+
+    ui.run()
 }
 
-/// Скачивание звука с MyInstants и сохранение в библиотеку
+fn lang_config_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|d| d.join("soundpaad").join("lang"))
+}
+
+fn load_or_detect_lang() -> i32 {
+    if let Some(path) = lang_config_path() {
+        if let Ok(raw) = std::fs::read_to_string(path) {
+            match raw.trim() {
+                "ru" | "0" => return 0,
+                "en" | "1" => return 1,
+                "zh" | "2" => return 2,
+                _ => {}
+            }
+        }
+    }
+
+    let env_locale = std::env::var("LC_ALL")
+        .or_else(|_| std::env::var("LC_MESSAGES"))
+        .or_else(|_| std::env::var("LANG"))
+        .unwrap_or_default()
+        .to_lowercase();
+
+    if env_locale.starts_with("ru") {
+        0
+    } else if env_locale.starts_with("zh") {
+        2
+    } else {
+        1
+    }
+}
+
+fn save_lang(lang: i32) {
+    if let Some(path) = lang_config_path() {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let code = match lang {
+            0 => "ru",
+            2 => "zh",
+            _ => "en",
+        };
+        let _ = std::fs::write(path, code);
+    }
+}
+
+fn shorten_path(path: &str) -> String {
+    let p = std::path::Path::new(path);
+    let file = p.file_name().and_then(|s| s.to_str()).unwrap_or(path);
+    let parent = p
+        .parent()
+        .and_then(|d| d.file_name())
+        .and_then(|s| s.to_str());
+    match parent {
+        Some(dir) => format!("{}/{}", dir, file),
+        None => file.to_string(),
+    }
+}
+
+fn is_direct_audio_url(url: &str) -> bool {
+    let lower = url.split('?').next().unwrap_or(url).to_lowercase();
+    lower.ends_with(".mp3")
+        || lower.ends_with(".wav")
+        || lower.ends_with(".ogg")
+        || lower.ends_with(".flac")
+}
+
+fn fetch_shop_search(source: i32, query: &str) -> anyhow::Result<Vec<ShopSound>> {
+    let mut results = Vec::new();
+    let mut last_err = None;
+
+    if source == 0 || source == 1 || source == 2 {
+        match crate::shop::myinstants::MyInstantsClient::new().and_then(|c| c.search(query)) {
+            Ok(mut items) => {
+                let tag = if source == 2 { "myinstants ru" } else { "myinstants" };
+                for it in &mut items {
+                    it.category = Some(tag.to_string());
+                }
+                results.extend(items);
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+
+    if source == 0 || source == 3 {
+        match crate::shop::tuna::TunaClient::new().and_then(|c| c.search(query, 24)) {
+            Ok(mut items) => {
+                for it in &mut items {
+                    it.category = Some("voicemod".to_string());
+                }
+                results.extend(items);
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+
+    if results.is_empty() {
+        if let Some(err) = last_err {
+            return Err(err);
+        }
+    }
+    Ok(results)
+}
+
+fn fetch_shop_category(source: i32, cat: &str) -> anyhow::Result<Vec<ShopSound>> {
+    let mut results = Vec::new();
+    let mut last_err = None;
+
+    if source == 0 || source == 1 {
+        let path = match cat {
+            "memes" => "/en/categories/memes/",
+            "games" => "/en/categories/games/",
+            "anime" => "/en/categories/anime%20&%20manga/",
+            _ => "/en/index/us/",
+        };
+        match crate::shop::myinstants::MyInstantsClient::new().and_then(|c| c.get_sounds(path)) {
+            Ok(mut items) => {
+                for it in &mut items {
+                    it.category = Some("myinstants".to_string());
+                }
+                results.extend(items);
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+
+    if source == 2 {
+        let path = match cat {
+            "memes" => "/en/categories/memes/ru/",
+            "games" => "/en/categories/games/ru/",
+            "anime" => "/en/categories/anime%20&%20manga/ru/",
+            _ => "/en/index/ru/",
+        };
+        match crate::shop::myinstants::MyInstantsClient::new().and_then(|c| c.get_sounds(path)) {
+            Ok(mut items) => {
+                for it in &mut items {
+                    it.category = Some("myinstants ru".to_string());
+                }
+                results.extend(items);
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+
+    if source == 0 || source == 3 {
+        let query = match cat {
+            "memes" => "meme",
+            "games" => "game",
+            "anime" => "anime",
+            _ => "funny",
+        };
+        match crate::shop::tuna::TunaClient::new().and_then(|c| c.search(query, 20)) {
+            Ok(mut items) => {
+                for it in &mut items {
+                    it.category = Some("voicemod".to_string());
+                }
+                results.extend(items);
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+
+    if results.is_empty() {
+        if let Some(err) = last_err {
+            return Err(err);
+        }
+    }
+    Ok(results)
+}
+
 fn download_and_add_sound(
     sound: ShopSound,
     state: Arc<Mutex<AppState>>,
@@ -1218,35 +1232,59 @@ fn download_and_add_sound(
     let client = match crate::shop::myinstants::MyInstantsClient::new() {
         Ok(c) => c,
         Err(e) => {
-            let _ = tx.send(AsyncUiMessage::Toast(format!("ошибка клиента: {}", e)));
+            let _ = tx.send(AsyncUiMessage::Toast(format!("ошибка клиента: {}", e), 2));
             return;
         }
     };
 
-    let mp3_url = match client.get_sound_mp3_url(&sound.url) {
-        Ok(u) => u,
-        Err(e) => {
-            let _ = tx.send(AsyncUiMessage::Toast(format!("ошибка ссылки: {}", e)));
-            return;
+    // Если ссылка уже ведет напрямую на аудиофайл — не парсим ее как HTML
+    let audio_url = if is_direct_audio_url(&sound.url) {
+        sound.url.clone()
+    } else {
+        match client.get_sound_mp3_url(&sound.url) {
+            Ok(u) => u,
+            Err(e) => {
+                let _ = tx.send(AsyncUiMessage::Toast(format!("ошибка ссылки: {}", e), 2));
+                return;
+            }
         }
     };
 
-    let sounds_dir = match dirs::data_dir() {
-        Some(d) => d.join("soundpaad").join("sounds"),
-        None => PathBuf::from("/tmp/soundpaad_sounds"),
-    };
+    let sounds_dir = dirs::data_local_dir()
+        .or_else(dirs::data_dir)
+        .map(|d| d.join("soundpaad").join("sounds"))
+        .unwrap_or_else(|| PathBuf::from("/tmp/soundpaad_sounds"));
     let _ = std::fs::create_dir_all(&sounds_dir);
 
-    let clean_name = sound
+    let ext = audio_url
+        .split('?')
+        .next()
+        .and_then(|u| u.rsplit('.').next())
+        .filter(|e| matches!(*e, "mp3" | "wav" | "ogg" | "flac"))
+        .unwrap_or("mp3");
+
+    let clean_name: String = sound
         .name
         .chars()
-        .map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' })
-        .collect::<String>();
-    let file_name = format!("{}.mp3", clean_name.trim());
+        .map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let trimmed = clean_name.trim();
+    let file_name = if trimmed.is_empty() {
+        format!(
+            "sound_{}.{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0),
+            ext
+        )
+    } else {
+        format!("{}.{}", trimmed, ext)
+    };
     let dest_path = sounds_dir.join(&file_name);
 
-    if let Err(e) = client.download_sound(&mp3_url, &dest_path) {
-        let _ = tx.send(AsyncUiMessage::Toast(format!("ошибка загрузки: {}", e)));
+    if let Err(e) = client.download_sound(&audio_url, &dest_path) {
+        let _ = tx.send(AsyncUiMessage::Toast(format!("ошибка загрузки: {}", e), 2));
         return;
     }
 
@@ -1257,181 +1295,85 @@ fn download_and_add_sound(
             file_path: dest_path.to_string_lossy().to_string(),
             category_id: None,
             volume: 1.0,
-            source: "myinstants".to_string(),
+            source: sound.category.unwrap_or_else(|| "shop".to_string()),
         });
     }
 
     let _ = tx.send(AsyncUiMessage::TrackDownloaded(sound.name));
 }
 
-/// Настройка шрифтов JetBrains Mono
-fn setup_fonts(ctx: &Context) {
-    let mut fonts = FontDefinitions::default();
-
-    if let Ok(font_bytes) = std::fs::read("/usr/share/fonts/jetbrains-mono/JetBrainsMono[wght].ttf") {
-        fonts.font_data.insert(
-            "JetBrainsMono".to_owned(),
-            Arc::new(FontData::from_owned(font_bytes)),
-        );
-
-        if let Some(mono) = fonts.families.get_mut(&FontFamily::Monospace) {
-            mono.insert(0, "JetBrainsMono".to_owned());
-        }
-        if let Some(prop) = fonts.families.get_mut(&FontFamily::Proportional) {
-            prop.insert(0, "JetBrainsMono".to_owned());
-        }
-    }
-
-    ctx.set_fonts(fonts);
-}
-
-/// Настройка визуальной палитры Pal в egui
-fn setup_kinetix_visuals(ctx: &Context) {
-    let mut visuals = egui::Visuals::dark();
-
-    visuals.override_text_color = Some(PAL_TEXT);
-    visuals.panel_fill = PAL_PANEL;
-    visuals.window_fill = PAL_PANEL;
-    visuals.extreme_bg_color = PAL_CARD;
-    visuals.faint_bg_color = PAL_CARD_HI;
-    visuals.code_bg_color = PAL_CARD_HI;
-
-    visuals.widgets.noninteractive.bg_fill = PAL_CARD;
-    visuals.widgets.noninteractive.weak_bg_fill = PAL_CARD;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, PAL_LINE);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, PAL_TEXT);
-    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(R_SMALL);
-
-    visuals.widgets.inactive.bg_fill = PAL_CARD;
-    visuals.widgets.inactive.weak_bg_fill = PAL_CARD;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, PAL_LINE);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, PAL_TEXT);
-    visuals.widgets.inactive.corner_radius = CornerRadius::same(R_SMALL);
-
-    visuals.widgets.hovered.bg_fill = PAL_CARD_HI;
-    visuals.widgets.hovered.weak_bg_fill = PAL_CARD_HI;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, PAL_ACCENT);
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, PAL_TEXT);
-    visuals.widgets.hovered.corner_radius = CornerRadius::same(R_SMALL);
-
-    visuals.widgets.active.bg_fill = PAL_FILL;
-    visuals.widgets.active.weak_bg_fill = PAL_FILL;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, PAL_ACCENT);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, PAL_ACCENT);
-    visuals.widgets.active.corner_radius = CornerRadius::same(R_SMALL);
-
-    visuals.selection.bg_fill = PAL_ACCENT;
-    visuals.selection.stroke = Stroke::new(1.0_f32, PAL_ON_ACCENT);
-
-    ctx.set_visuals(visuals);
-}
-
-/// Преобразование egui клавиши в evdev код ядра Linux
-fn egui_key_to_code(key: egui::Key) -> u32 {
-    match key {
-        egui::Key::Escape => 1,
-        egui::Key::Num1 => 2,
-        egui::Key::Num2 => 3,
-        egui::Key::Num3 => 4,
-        egui::Key::Num4 => 5,
-        egui::Key::Num5 => 6,
-        egui::Key::Num6 => 7,
-        egui::Key::Num7 => 8,
-        egui::Key::Num8 => 9,
-        egui::Key::Num9 => 10,
-        egui::Key::Num0 => 11,
-        egui::Key::Minus => 12,
-        egui::Key::Equals => 13,
-        egui::Key::Backspace => 14,
-        egui::Key::Tab => 15,
-        egui::Key::Q => 16,
-        egui::Key::W => 17,
-        egui::Key::E => 18,
-        egui::Key::R => 19,
-        egui::Key::T => 20,
-        egui::Key::Y => 21,
-        egui::Key::U => 22,
-        egui::Key::I => 23,
-        egui::Key::O => 24,
-        egui::Key::P => 25,
-        egui::Key::OpenBracket => 26,
-        egui::Key::CloseBracket => 27,
-        egui::Key::Enter => 28,
-        egui::Key::A => 30,
-        egui::Key::S => 31,
-        egui::Key::D => 32,
-        egui::Key::F => 33,
-        egui::Key::G => 34,
-        egui::Key::H => 35,
-        egui::Key::J => 36,
-        egui::Key::K => 37,
-        egui::Key::L => 38,
-        egui::Key::Semicolon => 39,
-        egui::Key::Quote => 40,
-                egui::Key::Backslash => 43,
-        egui::Key::Z => 44,
-        egui::Key::X => 45,
-        egui::Key::C => 46,
-        egui::Key::V => 47,
-        egui::Key::B => 48,
-        egui::Key::N => 49,
-        egui::Key::M => 50,
-        egui::Key::Comma => 51,
-        egui::Key::Period => 52,
-        egui::Key::Slash => 53,
-        egui::Key::Space => 57,
-        egui::Key::F1 => 59,
-        egui::Key::F2 => 60,
-        egui::Key::F3 => 61,
-        egui::Key::F4 => 62,
-        egui::Key::F5 => 63,
-        egui::Key::F6 => 64,
-        egui::Key::F7 => 65,
-        egui::Key::F8 => 66,
-        egui::Key::F9 => 67,
-        egui::Key::F10 => 68,
-        egui::Key::F11 => 87,
-        egui::Key::F12 => 88,
-        egui::Key::F13 => 183,
-        egui::Key::F14 => 184,
-        egui::Key::F15 => 185,
-        egui::Key::F16 => 186,
-        egui::Key::F17 => 187,
-        egui::Key::F18 => 188,
-        egui::Key::F19 => 189,
-        egui::Key::F20 => 190,
-        egui::Key::Home => 102,
-        egui::Key::ArrowUp => 103,
-        egui::Key::PageUp => 104,
-        egui::Key::ArrowLeft => 105,
-        egui::Key::ArrowRight => 106,
-        egui::Key::End => 107,
-        egui::Key::ArrowDown => 108,
-        egui::Key::PageDown => 109,
-        egui::Key::Insert => 110,
-        egui::Key::Delete => 111,
+fn slint_key_to_evdev(text: &str) -> u32 {
+    let Some(ch) = text.chars().next() else {
+        return 0;
+    };
+    match ch.to_ascii_lowercase() {
+        '1' => 2,
+        '2' => 3,
+        '3' => 4,
+        '4' => 5,
+        '5' => 6,
+        '6' => 7,
+        '7' => 8,
+        '8' => 9,
+        '9' => 10,
+        '0' => 11,
+        '-' => 12,
+        '=' => 13,
+        '\t' => 15,
+        'q' => 16,
+        'w' => 17,
+        'e' => 18,
+        'r' => 19,
+        't' => 20,
+        'y' => 21,
+        'u' => 22,
+        'i' => 23,
+        'o' => 24,
+        'p' => 25,
+        '[' => 26,
+        ']' => 27,
+        '\n' | '\r' => 28,
+        'a' => 30,
+        's' => 31,
+        'd' => 32,
+        'f' => 33,
+        'g' => 34,
+        'h' => 35,
+        'j' => 36,
+        'k' => 37,
+        'l' => 38,
+        ';' => 39,
+        '\'' => 40,
+        '`' => 41,
+        '\\' => 43,
+        'z' => 44,
+        'x' => 45,
+        'c' => 46,
+        'v' => 47,
+        'b' => 48,
+        'n' => 49,
+        'm' => 50,
+        ',' => 51,
+        '.' => 52,
+        '/' => 53,
+        ' ' => 57,
+        '\u{f704}' => 59, // F1
+        '\u{f705}' => 60, // F2
+        '\u{f706}' => 61, // F3
+        '\u{f707}' => 62, // F4
+        '\u{f708}' => 63, // F5
+        '\u{f709}' => 64, // F6
+        '\u{f70a}' => 65, // F7
+        '\u{f70b}' => 66, // F8
+        '\u{f70c}' => 67, // F9
+        '\u{f70d}' => 68, // F10
+        '\u{f70e}' => 87, // F11
+        '\u{f70f}' => 88, // F12
         _ => 0,
     }
 }
 
-fn egui_modifiers_to_bits(m: &egui::Modifiers) -> u32 {
-    let mut bits = 0;
-    if m.ctrl {
-        bits |= 1;
-    }
-    if m.shift {
-        bits |= 2;
-    }
-    if m.alt {
-        bits |= 4;
-    }
-    if m.command {
-        bits |= 8;
-    }
-    bits
-}
-
-fn format_key(keyval: u32, modifiers: u32) -> String {
+pub fn format_key(keyval: u32, modifiers: u32) -> String {
     let mut parts = Vec::new();
     if modifiers & 1 != 0 {
         parts.push("ctrl".to_string());
@@ -1544,9 +1486,7 @@ fn format_key(keyval: u32, modifiers: u32) -> String {
         other => {
             let key = evdev::KeyCode::new(other as u16);
             let s = format!("{:?}", key);
-            s.strip_prefix("KEY_")
-                .unwrap_or(&s)
-                .to_lowercase()
+            s.strip_prefix("KEY_").unwrap_or(&s).to_lowercase()
         }
     };
 

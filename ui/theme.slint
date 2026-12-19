@@ -1,0 +1,177 @@
+// Единая палитра Monokai (та же душа, свежая компоновка) и константы Material Symbols Rounded.
+
+export global Theme {
+    out property <color> bg: #161713;
+    out property <color> sidebar: #1C1D18;
+    out property <color> card: #23241E;
+    out property <color> card-hi: #2E2F27;
+    out property <color> line: #3B3A31;
+    out property <color> line-strong: #4F4E42;
+    out property <color> text: #F8F8F2;
+    out property <color> text-dim: #C7C6BC;
+    out property <color> muted: #7C7865;
+
+    out property <color> accent: #FD971F;      // Monokai Orange
+    out property <color> accent-soft: #FD971F26;
+    out property <color> green: #A6E22E;       // Monokai Green
+    out property <color> green-soft: #A6E22E24;
+    out property <color> danger: #F92672;      // Monokai Pink
+    out property <color> danger-soft: #F9267224;
+    out property <color> cyan: #66D9EF;        // Monokai Cyan
+    out property <color> yellow: #E6DB74;      // Monokai Yellow
+
+    out property <length> r-lg: 10px;
+    out property <length> r-md: 7px;
+    out property <length> r-sm: 5px;
+
+    out property <string> font-ui: "Geist";
+    out property <string> font-mono: "Geist Mono";
+    out property <string> font-icon: "Material Symbols Rounded";
+}
+
+// Реактивная локализация: 0 = ru, 1 = en, 2 = zh (简体中文)
+export global I18n {
+    in-out property <int> lang: 0;
+
+    // Навигация
+    out property <string> nav-tracks: lang == 1 ? "tracks" : (lang == 2 ? "音效库" : "треки");
+    out property <string> nav-shop: lang == 1 ? "catalog" : (lang == 2 ? "商店" : "магазин");
+    out property <string> nav-binds: lang == 1 ? "hotkeys" : (lang == 2 ? "快捷键" : "бинды");
+    out property <string> nav-settings: lang == 1 ? "settings" : (lang == 2 ? "设置" : "настройки");
+
+    // Заголовки секций
+    out property <string> hdr-tracks: lang == 1 ? "sound library" : (lang == 2 ? "音效库" : "библиотека звуков");
+    out property <string> sub-tracks: lang == 1 ? "local sounds and instant playback" : (lang == 2 ? "本地音效与即时播放" : "локальные треки и мгновенный запуск");
+    out property <string> hdr-shop: lang == 1 ? "online catalog" : (lang == 2 ? "在线商店" : "онлайн-магазин");
+    out property <string> sub-shop: lang == 1 ? "search myinstants, myinstants ru & voicemod" : (lang == 2 ? "搜索 myinstants、myinstants ru 与 voicemod" : "поиск по myinstants, myinstants ru и voicemod tuna");
+    out property <string> hdr-binds: lang == 1 ? "hotkeys" : (lang == 2 ? "全局快捷键" : "горячие клавиши");
+    out property <string> sub-binds: lang == 1 ? "global hotkeys via evdev" : (lang == 2 ? "通过 evdev 监听全局按键" : "глобальные хоткеи через evdev");
+    out property <string> hdr-settings: lang == 1 ? "audio settings" : (lang == 2 ? "音频设置" : "настройки аудио");
+    out property <string> sub-settings: lang == 1 ? "virtual microphone, routing & language" : (lang == 2 ? "虚拟麦克风、路由与语言" : "виртуальный микрофон, маршрутизация и язык");
+
+    // Общие кнопки и статусы
+    out property <string> btn-stop: lang == 1 ? "stop" : (lang == 2 ? "停止" : "стоп");
+    out property <string> status-mic: lang == 1 ? "mic" : (lang == 2 ? "麦克风" : "микрофон");
+    out property <string> status-pt: lang == 1 ? "passthrough" : (lang == 2 ? "直通" : "сквозной");
+    out property <string> status-spk: lang == 1 ? "headphones" : (lang == 2 ? "耳机" : "наушники");
+    out property <string> state-on: lang == 1 ? "on" : (lang == 2 ? "开" : "вкл");
+    out property <string> state-off: lang == 1 ? "off" : (lang == 2 ? "关" : "выкл");
+    out property <string> state-active: lang == 1 ? "active" : (lang == 2 ? "已启用" : "активен");
+    out property <string> state-inactive: lang == 1 ? "inactive" : (lang == 2 ? "未启用" : "неактивен");
+
+    // Треки
+    out property <string> add-sound: lang == 1 ? "add sound" : (lang == 2 ? "添加音效" : "добавить звук");
+    out property <string> search-tracks: lang == 1 ? "search sounds..." : (lang == 2 ? "搜索音效..." : "поиск звуков...");
+    out property <string> filter-all: lang == 1 ? "all" : (lang == 2 ? "全部" : "все");
+    out property <string> filter-local: lang == 1 ? "local" : (lang == 2 ? "本地" : "локальные");
+    out property <string> filter-shop: lang == 1 ? "from catalog" : (lang == 2 ? "来自商店" : "из магазина");
+    out property <string> filter-bound: lang == 1 ? "with hotkey" : (lang == 2 ? "已绑定" : "с биндом");
+    out property <string> sort-base: lang == 1 ? "order: default" : (lang == 2 ? "排序: 默认" : "порядок: база");
+    out property <string> sort-site: lang == 1 ? "order: source" : (lang == 2 ? "排序: 来源" : "порядок: сайт");
+    out property <string> sort-az: lang == 1 ? "sort: a–z" : (lang == 2 ? "排序: a–z" : "сорт: а–я");
+    out property <string> sort-za: lang == 1 ? "sort: z–a" : (lang == 2 ? "排序: z–a" : "сорт: я–а");
+    out property <string> shown-prefix: lang == 1 ? "shown: " : (lang == 2 ? "显示: " : "показано: ");
+    out property <string> found-prefix: lang == 1 ? "found: " : (lang == 2 ? "找到: " : "найдено: ");
+    out property <string> empty-tracks: lang == 1 ? "no sounds in library" : (lang == 2 ? "库中没有音效" : "нет звуков в библиотеке");
+    out property <string> empty-tracks-hint: lang == 1 ? "click «add sound» or download from «catalog»" : (lang == 2 ? "点击「添加音效」或前往「商店」下载" : "нажмите «добавить звук» или скачайте из раздела «магазин»");
+    out property <string> bind-label: lang == 1 ? "bind" : (lang == 2 ? "绑定" : "бинд");
+
+    // Магазин
+    out property <string> search-shop: lang == 1 ? "search sounds across selected sources..." : (lang == 2 ? "在所选来源中搜索音效..." : "поиск звуков по выбранным источникам...");
+    out property <string> btn-find: lang == 1 ? "search" : (lang == 2 ? "搜索" : "найти");
+    out property <string> src-all: lang == 1 ? "all sites" : (lang == 2 ? "全部站点" : "все сайты");
+    out property <string> cat-trending: lang == 1 ? "trending" : (lang == 2 ? "热门" : "тренды");
+    out property <string> cat-memes: lang == 1 ? "memes" : (lang == 2 ? "梗图音效" : "мемы");
+    out property <string> cat-games: lang == 1 ? "games" : (lang == 2 ? "游戏" : "игры");
+    out property <string> cat-anime: lang == 1 ? "anime" : (lang == 2 ? "动漫" : "аниме");
+    out property <string> quick-filter: lang == 1 ? "quick filter results..." : (lang == 2 ? "快速筛选结果..." : "быстрый фильтр по найденному...");
+    out property <string> hide-downloaded: lang == 1 ? "hide downloaded" : (lang == 2 ? "隐藏已下载" : "скрыть скачанные");
+    out property <string> shop-loading: lang == 1 ? "loading sounds..." : (lang == 2 ? "正在加载音效..." : "загрузка звуков...");
+    out property <string> shop-error: lang == 1 ? "load error: " : (lang == 2 ? "加载失败: " : "ошибка загрузки: ");
+    out property <string> shop-empty: lang == 1 ? "enter a query or pick a category" : (lang == 2 ? "输入关键词或选择分类" : "введите запрос или выберите категорию для поиска");
+    out property <string> btn-download: lang == 1 ? "download" : (lang == 2 ? "下载" : "скачать");
+    out property <string> in-library: lang == 1 ? "in library" : (lang == 2 ? "已在库中" : "в библиотеке");
+
+    // Бинды
+    out property <string> empty-binds: lang == 1 ? "no active hotkeys" : (lang == 2 ? "没有已绑定的快捷键" : "нет активных биндов");
+    out property <string> btn-delete: lang == 1 ? "delete" : (lang == 2 ? "删除" : "удалить");
+    out property <string> cap-title: lang == 1 ? "assign hotkey" : (lang == 2 ? "设置快捷键" : "назначение горячей клавиши");
+    out property <string> cap-track: lang == 1 ? "track: " : (lang == 2 ? "音效: " : "трек: ");
+    out property <string> cap-hint: lang == 1 ? "press any key  •  del / esc to clear" : (lang == 2 ? "按下任意键  •  del / esc 清除" : "нажмите любую клавишу  •  del / esc для очистки");
+
+    // Настройки
+    out property <string> set-vmic-title: lang == 1 ? "virtual microphone (SoundPad_Mic)" : (lang == 2 ? "虚拟麦克风 (SoundPad_Mic)" : "виртуальный микрофон (SoundPad_Mic)");
+    out property <string> set-server: lang == 1 ? "audio server: " : (lang == 2 ? "音频服务: " : "аудиосервер: ");
+    out property <string> set-status: lang == 1 ? "status: " : (lang == 2 ? "状态: " : "статус: ");
+    out property <string> btn-recreate: lang == 1 ? "recreate" : (lang == 2 ? "重建" : "пересоздать");
+    out property <string> set-pt-title: lang == 1 ? "microphone passthrough" : (lang == 2 ? "麦克风直通 (passthrough)" : "сквозной микрофон (passthrough)");
+    out property <string> set-pt-desc: lang == 1 ? "mixes your real microphone voice into the virtual mic" : (lang == 2 ? "将真实麦克风声音混入虚拟麦克风" : "голос с реального микрофона подмешивается в виртуальный микрофон");
+    out property <string> set-input-src: lang == 1 ? "input source:" : (lang == 2 ? "输入设备:" : "источник входного сигнала:");
+    out property <string> set-not-selected: lang == 1 ? "not selected" : (lang == 2 ? "未选择" : "не выбран");
+    out property <string> set-spk-title: lang == 1 ? "monitor to headphones" : (lang == 2 ? "耳机监听输出" : "вывод звуков в наушники");
+    out property <string> set-spk-desc: lang == 1 ? "play sounds to both virtual mic and your headphones" : (lang == 2 ? "同时向虚拟麦克风与耳机播放音效" : "воспроизводить звуки одновременно в микрофон и в ваши наушники");
+    out property <string> set-lang-title: lang == 1 ? "interface language" : (lang == 2 ? "界面语言" : "язык интерфейса");
+    out property <string> set-lang-desc: lang == 1 ? "auto-detected from system locale on first launch" : (lang == 2 ? "首次启动自动检测系统语言" : "автоматически определяется по системе при первом запуске");
+}
+
+// Все иконки строго из одного публичного пака: Material Symbols Rounded.
+export global Icons {
+    out property <string> play: "\u{e037}";          // play_arrow
+    out property <string> stop: "\u{e047}";          // stop
+    out property <string> stop-circle: "\u{ef71}";   // stop_circle
+    out property <string> delete: "\u{e872}";        // delete
+    out property <string> close: "\u{e5cd}";         // close
+    out property <string> add: "\u{e145}";           // add
+    out property <string> search: "\u{e8b6}";        // search
+    out property <string> download: "\u{f090}";      // download
+    out property <string> keyboard: "\u{e312}";      // keyboard
+    out property <string> settings: "\u{e8b8}";      // settings
+    out property <string> mic: "\u{e029}";           // mic
+    out property <string> mic-off: "\u{e02b}";       // mic_off
+    out property <string> headphones: "\u{f01f}";    // headphones
+    out property <string> headset-off: "\u{e33a}";   // headset_off
+    out property <string> volume-up: "\u{e050}";     // volume_up
+    out property <string> volume-off: "\u{e04f}";    // volume_off
+    out property <string> graphic-eq: "\u{e1b8}";    // graphic_eq
+    out property <string> library-music: "\u{e030}"; // library_music
+    out property <string> storefront: "\u{ea12}";    // storefront
+    out property <string> refresh: "\u{e5d5}";       // refresh
+    out property <string> check: "\u{e86c}";         // check_circle
+    out property <string> error: "\u{e000}";         // error
+    out property <string> info: "\u{e88e}";          // info
+    out property <string> arrow-forward: "\u{e5c8}"; // arrow_forward
+    out property <string> record-voice: "\u{e91f}";  // record_voice_over
+    out property <string> tune: "\u{e429}";          // tune
+    out property <string> expand-more: "\u{e5cf}";   // expand_more
+}
+
+export struct TrackItem {
+    id: int,
+    name: string,
+    path-short: string,
+    hotkey: string,
+    has-hotkey: bool,
+    is-playing: bool,
+}
+
+export struct ShopItem {
+    name: string,
+    url: string,
+    source: string,
+    is-previewing: bool,
+    is-downloaded: bool,
+}
+
+export struct BindItem {
+    id: int,
+    track-id: int,
+    track-name: string,
+    hotkey: string,
+}
+
+export struct ToastItem {
+    id: int,
+    message: string,
+    kind: int, // 0 = info, 1 = success, 2 = error
+    progress: float, // 0.0 .. 1.0
+}

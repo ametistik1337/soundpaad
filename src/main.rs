@@ -9,7 +9,6 @@ use audio::player::AudioPlayer;
 use audio::virtual_mic::VirtualMic;
 use db::repository::Database;
 use hotkeys::{HotkeyEvent, HotkeyListener};
-use ui::app::SoundpadApp;
 
 pub struct AppState {
     pub db: Database,
@@ -17,15 +16,16 @@ pub struct AppState {
     pub virtual_mic: VirtualMic,
 }
 
-fn main() -> eframe::Result {
+fn main() -> Result<(), slint::PlatformError> {
     // Убиваем старые зависшие процессы soundpaad
     kill_old_processes();
 
     // 1. Инициализация БД
     let db = Database::open_default().expect("Не удалось открыть базу данных soundpaad.db");
 
-    // 2. Инициализация и проверка виртуального микрофона
-    let mut virtual_mic = VirtualMic::new().expect("Не удалось определить аудио сервер (PipeWire/PulseAudio)");
+    // 2. Инициализация виртуального микрофона
+    let mut virtual_mic =
+        VirtualMic::new().expect("Не удалось определить аудио сервер (PipeWire/PulseAudio)");
     if let Err(e) = virtual_mic.create() {
         eprintln!("Предупреждение при создании виртуального микрофона: {}", e);
     }
@@ -40,7 +40,7 @@ fn main() -> eframe::Result {
         virtual_mic,
     }));
 
-    // 4. Запуск фонового слушателя глобальных хоткеев через evdev
+    // 4. Фоновый слушатель глобальных хоткеев через evdev
     let (hotkey_tx, hotkey_rx) = crossbeam_channel::unbounded::<HotkeyEvent>();
     let _hotkey_listener = match HotkeyListener::start(hotkey_tx) {
         Ok(listener) => Some(listener),
@@ -80,22 +80,8 @@ fn main() -> eframe::Result {
         }
     });
 
-    // 5. Запуск eframe GUI с палитрой Kinetix Pal
-    let native_options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([880.0, 620.0])
-            .with_min_inner_size([680.0, 480.0])
-            .with_title("soundpaad")
-            .with_app_id("com.soundpaad.app"),
-        ..Default::default()
-    };
-
-    let app_state = Arc::clone(&state);
-    eframe::run_native(
-        "soundpaad",
-        native_options,
-        Box::new(move |cc| Ok(Box::new(SoundpadApp::new(cc, app_state)))),
-    )
+    // 5. Запуск Slint UI
+    ui::app::run(state)
 }
 
 fn kill_old_processes() {

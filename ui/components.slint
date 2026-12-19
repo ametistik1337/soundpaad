@@ -1,0 +1,467 @@
+import { Theme, I18n, Icons, ToastItem } from "theme.slint";
+
+export component IconGlyph inherits Text {
+    in property <string> glyph;
+    in property <length> icon-size: 16px;
+    in property <color> tint: Theme.text;
+
+    text: glyph;
+    font-family: Theme.font-icon;
+    font-size: icon-size;
+    color: tint;
+    horizontal-alignment: center;
+    vertical-alignment: center;
+}
+
+export component NavItem inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> active: false;
+    in property <int> badge-count: -1;
+    callback clicked();
+
+    height: 36px;
+    border-radius: Theme.r-md;
+    background: active ? Theme.card-hi : (touch.has-hover ? #25261F : transparent);
+    border-width: active ? 1px : 0px;
+    border-color: Theme.line;
+    animate background { duration: 130ms; easing: ease-out; }
+
+    // Левый акцентный индикатор
+    Rectangle {
+        x: 0px;
+        y: (parent.height - self.height) / 2;
+        width: 3px;
+        height: root.active ? 18px : 0px;
+        border-radius: 2px;
+        background: Theme.accent;
+        animate height { duration: 180ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+    }
+
+    HorizontalLayout {
+        padding-left: 11px;
+        padding-right: 10px;
+        spacing: 9px;
+        alignment: start;
+
+        IconGlyph {
+            glyph: root.icon;
+            icon-size: 17px;
+            tint: root.active ? Theme.accent : (touch.has-hover ? Theme.text : Theme.muted);
+        }
+
+        Text {
+            text: root.label;
+            font-family: Theme.font-ui;
+            font-size: 13px;
+            font-weight: root.active ? 600 : 400;
+            color: root.active ? Theme.text : (touch.has-hover ? Theme.text : Theme.text-dim);
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+
+        if root.badge-count >= 0 : Rectangle {
+            min-width: 20px;
+            height: 18px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 4px;
+            background: root.active ? Theme.accent-soft : Theme.card;
+            border-width: 1px;
+            border-color: root.active ? #FD971F55 : Theme.line;
+
+            Text {
+                text: root.badge-count;
+                font-family: Theme.font-mono;
+                font-size: 10px;
+                color: root.active ? Theme.accent : Theme.muted;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component ActionButton inherits Rectangle {
+    in property <string> icon: "";
+    in property <string> label: "";
+    // 0 = default, 1 = accent, 2 = danger, 3 = green
+    in property <int> variant: 0;
+    in property <length> btn-height: 30px;
+    callback clicked();
+
+    height: btn-height;
+    min-width: label == "" ? btn-height : 58px;
+    border-radius: Theme.r-sm;
+
+    property <color> tone: variant == 1 ? Theme.accent : (variant == 2 ? Theme.danger : (variant == 3 ? Theme.green : Theme.text));
+    property <color> soft-bg: variant == 1 ? Theme.accent-soft : (variant == 2 ? Theme.danger-soft : (variant == 3 ? Theme.green-soft : Theme.card-hi));
+
+    background: touch.pressed ? Theme.card-hi : (touch.has-hover ? soft-bg : Theme.card);
+    border-width: 1px;
+    border-color: touch.has-hover || touch.pressed ? tone : Theme.line;
+    animate background, border-color { duration: 110ms; easing: ease-out; }
+
+    HorizontalLayout {
+        padding-left: root.label == "" ? 0px : 10px;
+        padding-right: root.label == "" ? 0px : 11px;
+        spacing: 6px;
+        alignment: center;
+
+        if root.icon != "" : IconGlyph {
+            glyph: root.icon;
+            icon-size: root.label == "" ? 18px : 15px;
+            tint: root.variant == 0 ? (touch.has-hover ? Theme.text : Theme.text-dim) : root.tone;
+        }
+
+        if root.label != "" : Text {
+            text: root.label;
+            font-family: Theme.font-ui;
+            font-size: 12px;
+            font-weight: 500;
+            color: root.variant == 0 ? (touch.has-hover ? Theme.text : Theme.text-dim) : root.tone;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component ToggleSwitch inherits Rectangle {
+    in property <bool> checked: false;
+    callback toggled(bool);
+
+    width: 40px;
+    height: 22px;
+    border-radius: 11px;
+    background: root.checked ? Theme.accent : Theme.card-hi;
+    border-width: 1px;
+    border-color: root.checked ? Theme.accent : Theme.line-strong;
+    animate background, border-color { duration: 160ms; easing: ease-out; }
+
+    Rectangle {
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        y: 3px;
+        x: root.checked ? 21px : 3px;
+        background: root.checked ? #161713 : Theme.text-dim;
+        animate x, background { duration: 160ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(!root.checked); }
+    }
+}
+
+export component StatusRow inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> active: false;
+    in property <color> active-color: Theme.green;
+
+    height: 30px;
+    border-radius: Theme.r-sm;
+    background: root.active ? active-color.with-alpha(0.08) : transparent;
+
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        spacing: 8px;
+
+        Rectangle {
+            width: 22px;
+            height: 22px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 5px;
+            background: root.active ? active-color.with-alpha(0.18) : Theme.card-hi;
+
+            IconGlyph {
+                glyph: root.icon;
+                icon-size: 14px;
+                tint: root.active ? root.active-color : Theme.muted;
+            }
+        }
+
+        Text {
+            text: root.label;
+            font-family: Theme.font-ui;
+            font-size: 11.5px;
+            font-weight: 500;
+            color: root.active ? Theme.text : Theme.muted;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+
+        Rectangle {
+            height: 18px;
+            min-width: 34px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 4px;
+            background: root.active ? active-color.with-alpha(0.16) : Theme.card-hi;
+            border-width: 1px;
+            border-color: root.active ? active-color.with-alpha(0.45) : Theme.line;
+
+            HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 6px;
+                Text {
+                    text: root.active ? I18n.state-on : I18n.state-off;
+                    font-family: Theme.font-ui;
+                    font-size: 10px;
+                    font-weight: 600;
+                    color: root.active ? root.active-color : Theme.muted;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+export component VolumeMeter inherits Rectangle {
+    in-out property <float> value: 1.0; // 0.0 .. 1.0
+    callback changed(float);
+
+    width: 132px;
+    height: 18px;
+    background: transparent;
+
+    HorizontalLayout {
+        spacing: 2px;
+
+        for idx in 18 : Rectangle {
+            horizontal-stretch: 1;
+            border-radius: 1px;
+            property <float> threshold: (idx + 0.5) / 18.0;
+            property <bool> lit: root.value >= threshold;
+            background: lit ? (idx >= 15 ? Theme.danger : (idx >= 12 ? Theme.accent : Theme.green)) : Theme.card-hi;
+            border-width: lit ? 0px : 1px;
+            border-color: Theme.line;
+            animate background { duration: 70ms; }
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+
+        function update-from-x(mx: length) {
+            let ratio = Math.max(0.0, Math.min(1.0, mx / root.width));
+            let snapped = Math.round(ratio * 18.0) / 18.0;
+            root.value = snapped;
+            root.changed(snapped);
+        }
+
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed)) {
+                update-from-x(self.mouse-x);
+            }
+        }
+    }
+}
+
+export component LiveEqualizer inherits Rectangle {
+    in property <float> phase: 0.0;
+    width: 24px;
+    height: 14px;
+    background: transparent;
+
+    HorizontalLayout {
+        spacing: 2px;
+        alignment: start;
+
+        for i in 5 : Rectangle {
+            width: 3px;
+            border-radius: 1px;
+            property <float> wave: 0.25 + 0.75 * Math.abs(Math.sin((root.phase + i * 1.15) * 1rad));
+            height: parent.height * wave;
+            y: parent.height - self.height;
+            background: Theme.green;
+        }
+    }
+}
+
+export component ToastCard inherits Rectangle {
+    in property <ToastItem> item;
+    callback dismiss(int);
+
+    property <color> accent: item.kind == 1 ? Theme.green : (item.kind == 2 ? Theme.danger : Theme.accent);
+    property <string> icon: item.kind == 1 ? Icons.check : (item.kind == 2 ? Icons.error : Icons.info);
+
+    width: 320px;
+    border-radius: Theme.r-md;
+    background: #23241EF2;
+    border-width: 1px;
+    border-color: accent.with-alpha(0.55);
+    clip: true;
+
+    VerticalLayout {
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 8px;
+            padding-top: 9px;
+            padding-bottom: 9px;
+            spacing: 9px;
+            alignment: start;
+
+            IconGlyph {
+                glyph: root.icon;
+                icon-size: 18px;
+                tint: root.accent;
+            }
+
+            Text {
+                text: root.item.message;
+                font-family: Theme.font-ui;
+                font-size: 12px;
+                color: Theme.text;
+                wrap: word-wrap;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+
+            Rectangle {
+                width: 22px;
+                height: 22px;
+                border-radius: 4px;
+                background: close-touch.has-hover ? Theme.card-hi : transparent;
+
+                IconGlyph {
+                    glyph: Icons.close;
+                    icon-size: 14px;
+                    tint: close-touch.has-hover ? Theme.text : Theme.muted;
+                }
+
+                close-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.dismiss(root.item.id); }
+                }
+            }
+        }
+
+        // Тонкий прогрессбар оставшегося времени
+        Rectangle {
+            height: 3px;
+            background: Theme.card-hi;
+
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                height: 3px;
+                width: parent.width * Math.max(0.0, Math.min(1.0, root.item.progress));
+                background: root.accent;
+            }
+        }
+    }
+}
+
+export component DarkComboBox inherits Rectangle {
+    in property <[string]> model;
+    in-out property <int> current-index: 0;
+    in property <string> placeholder: "не выбран";
+    callback selected(int);
+
+    property <bool> open: false;
+
+    height: 34px;
+    border-radius: Theme.r-sm;
+    background: touch.has-hover || root.open ? Theme.card-hi : Theme.bg;
+    border-width: 1px;
+    border-color: root.open ? Theme.accent : (touch.has-hover ? Theme.line-strong : Theme.line);
+    animate background, border-color { duration: 110ms; }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 8px;
+
+        Text {
+            text: root.current-index >= 0 && root.current-index < root.model.length
+                ? root.model[root.current-index]
+                : root.placeholder;
+            font-family: Theme.font-mono;
+            font-size: 11.5px;
+            color: root.current-index >= 0 && root.current-index < root.model.length
+                ? Theme.text
+                : Theme.muted;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+
+        IconGlyph {
+            glyph: Icons.expand-more;
+            icon-size: 18px;
+            tint: root.open ? Theme.accent : Theme.muted;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.open = !root.open;
+            if (root.open) {
+                popup.show();
+            } else {
+                popup.close();
+            }
+        }
+    }
+
+    popup := PopupWindow {
+        x: 0px;
+        y: root.height + 4px;
+        width: root.width;
+        close-policy: close-on-click-outside;
+
+        Rectangle {
+            border-radius: Theme.r-md;
+            background: Theme.card;
+            border-width: 1px;
+            border-color: Theme.line-strong;
+            clip: true;
+
+            VerticalLayout {
+                padding: 4px;
+                spacing: 2px;
+
+                for item[idx] in root.model : Rectangle {
+                    height: 30px;
+                    border-radius: Theme.r-sm;
+                    background: idx == root.current-index ? Theme.accent-soft : (opt-touch.has-hover ? Theme.card-hi : transparent);
+
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        Text {
+                            text: item;
+                            font-family: Theme.font-mono;
+                            font-size: 11px;
+                            color: idx == root.current-index ? Theme.accent : Theme.text;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+
+                    opt-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.current-index = idx;
+                            root.selected(idx);
+                            root.open = false;
+                            popup.close();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

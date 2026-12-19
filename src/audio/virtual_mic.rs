@@ -19,6 +19,7 @@ pub struct VirtualMic {
     remap_id: Option<u32>,
     loopback_id: Option<u32>,
     real_mic: Option<String>,
+    skip_drop_cleanup: bool,
 }
 
 impl VirtualMic {
@@ -44,7 +45,12 @@ impl VirtualMic {
             remap_id: None,
             loopback_id: None,
             real_mic: None,
+            skip_drop_cleanup: false,
         })
+    }
+
+    pub fn disable_drop_cleanup(&mut self) {
+        self.skip_drop_cleanup = true;
     }
 
     pub fn server(&self) -> AudioServer {
@@ -296,7 +302,9 @@ impl VirtualMic {
 
 impl Drop for VirtualMic {
     fn drop(&mut self) {
-        let _ = self.destroy();
+        if !self.skip_drop_cleanup {
+            let _ = self.destroy();
+        }
     }
 }
 

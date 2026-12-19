@@ -316,7 +316,6 @@ impl AudioPlayer {
                 .output();
             eprintln!("AudioPlayer: mic passthrough остановлен (id={})", id);
         }
-        self.real_mic_source = None;
     }
 
     /// Проверяет, активен ли mic passthrough

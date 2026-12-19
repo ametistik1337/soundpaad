@@ -52,6 +52,14 @@ impl MyInstantsClient {
         let bytes = response.bytes()
             .context("Не удалось прочитать байты звукового файла")?;
 
+        if bytes.is_empty() {
+            anyhow::bail!("Сервер вернул пустой файл: {}", url);
+        }
+        let head = &bytes[..bytes.len().min(64)];
+        if head.starts_with(b"<!DOCTYPE") || head.starts_with(b"<html") || head.starts_with(b"<HTML") {
+            anyhow::bail!("Вместо аудио вернулась HTML-страница: {}", url);
+        }
+
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)?;
         }

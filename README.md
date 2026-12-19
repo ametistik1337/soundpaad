@@ -1,46 +1,59 @@
-# SoundPad
+# soundpaad
 
-Минималистичный саундпад на чистом Rust для Linux с поддержкой виртуального микрофона, глобальными хоткеями и интеграцией с MyInstants.
+Саундпад на чистом Rust для Linux с интерфейсом на Slint, виртуальным микрофоном PipeWire/PulseAudio, глобальными хоткеями (`evdev`) и встроенным каталогом звуков из нескольких источников.
 
-![Rust](https://img.shields.io/badge/Rust-2024-F59E0B?logo=rust)
-![UI](https://img.shields.io/badge/UI-egui_0.31-blue)
-![Design](https://img.shields.io/badge/Design-Kinetix_UI-amber)
-![License](https://img.shields.io/badge/License-MIT-green)
-
----
-
-## Особенности
-
-- **Чистый Rust без GTK и GStreamer**: легкий, быстрый, нативный GUI на `eframe`/`egui` 0.31 и воспроизведение на `rodio`/`cpal`.
-- **Дизайн Kinetix UI**: терминальный минимализм, палитра Pal (`#0A0B0E`, `#13151A`, `#191C24`, `#23262E`), защищенный янтарный акцент `#F59E0B`, субпиксельные линии 1px со сдвигом 0.5px.
-- **Тактильный отклик (Emil Kowalski UX)**: упругие ODE-пружины, сжатие `:active` до `scale(0.97)`, время переходов < 200 мс, отсутствие визуального мусора.
-- **24-Сегментный регулятор громкости**: аппаратный ритм Kinetix DS, непрерывный рендеринг и коммит значения на pointer release.
-- **Виртуальный микрофон PipeWire / PulseAudio**: создание `SoundPad_Sink` и `SoundPad_Mic` через `pactl`. Автоматическая очистка модулей при выходе.
-- **Сквозной микрофон (Mic Passthrough)**: наложение вашего реального голоса на звуки саундпада с ультра-низкой задержкой (PipeWire loopback).
-- **Глобальные хоткеи (evdev)**: перехват клавиш на уровне ядра Linux (`/dev/input/event*`), работает глобально в любых играх (Dota 2, CS2) и полноэкранных окнах под Wayland и X11.
-- **Магазин MyInstants**: мгновенный поиск и предпрослушивание топовых звуков прямо в приложении с сохранением в локальный саундборд в один клик.
+![Rust](https://img.shields.io/badge/Rust-2024-FD971F?logo=rust)
+![UI](https://img.shields.io/badge/UI-Slint-A6E22E)
+![Platform](https://img.shields.io/badge/Linux-Wayland%20%7C%20X11-66D9EF)
+![License](https://img.shields.io/badge/License-MIT-E6DB74)
 
 ---
 
-## Архитектура
+## Возможности
+
+- **Нативный UI на Slint (Monokai)**: двухколоночная консоль с левым рейлом навигации, адаптивным мини-хедером, 18-сегментным мастер-регулятором громкости и анимированным 5-полосным эквалайзером.
+- **Типографика и иконки**: шрифты `Geist` и `Geist Mono`, все иконки строго из одного публичного пака `Material Symbols Rounded`.
+- **Локализация RU / EN / 中文**: мгновенное переключение языка без перезапуска, автоопределение по системной локали (`LC_ALL`, `LC_MESSAGES`, `LANG`) и сохранение выбора в `~/.config/soundpaad/lang`.
+- **Уведомления (toasts)**: стек плашек в правом нижнем углу с иконкой типа (`info` / `success` / `error`), переносом длинных сообщений, кнопкой закрытия и убывающим нижним прогрессбаром.
+- **Виртуальный микрофон PipeWire / PulseAudio**: автоматическое создание `SoundPad_Sink` и `SoundPad_Mic` через `pactl`, кнопка пересоздания и очистка модулей при выходе.
+- **Сквозной микрофон (Mic Passthrough)**: подмешивание реального микрофона в `SoundPad_Mic` с выбором входного устройства (`DarkComboBox`) и плавным переключателем.
+- **Глобальные хоткеи (`evdev`)**: перехват клавиш на уровне ядра Linux (`/dev/input/event*`) — работает поверх игр и полноэкранных приложений в Wayland и X11. `Del` / `Esc` очищают бинд.
+- **Локальная библиотека (`треки`)**: поиск с кнопкой очистки, фильтры по источнику (`все`, `локальные`, `из магазина`), фильтр `с биндом`, сортировка (`база`, `а–я`, `я–а`) и живой счетчик.
+- **Каталог звуков (`магазин`)**:
+  - Источники: `myinstants`, `myinstants ru` и `voicemod` (`tuna-api.voicemod.net` JSON API с прямыми MP3).
+  - Автозагрузка трендов при первом открытии, предпрослушивание в один клик и прямое скачивание в библиотеку.
+  - Быстрый локальный фильтр, сортировка, фильтр `скрыть скачанные`, кнопка обновления и статус `в библиотеке` для уже скачанных треков.
+
+---
+
+## Стек
 
 - **Язык**: Rust (Edition 2024)
-- **GUI**: `eframe` / `egui` (0.31) + OpenGL / Wayland / X11
-- **Аудио**: `rodio` (0.23) + `cpal` (0.18, PulseAudio / PipeWire backend)
-- **БД**: `rusqlite` (bundled SQLite 3)
+- **GUI**: `slint` (1.9+) + `slint-build`
+- **Аудио**: `rodio` (0.23) + `cpal` (0.18, PulseAudio / PipeWire)
 - **Хоткеи**: `evdev` (0.13)
-- **Сеть & Парсинг**: `reqwest` + `scraper`
+- **БД**: `rusqlite` (bundled SQLite 3)
+- **Каталог**: `reqwest` + `scraper` + `serde_json`
 
 ---
 
-## Сборка и установка
+## Установка
 
-### Зависимости
+### AUR (Arch / CachyOS)
 
-Для работы требуются только базовые аудио-утилиты PipeWire/PulseAudio:
 ```bash
-sudo pacman -S pipewire-pulse libpulse openssl
+yay -S soundpaaad-bin
+# или
+yay -S soundpad-bin
 ```
+
+### Зависимости для сборки
+
+```bash
+sudo pacman -S pipewire-pulse libpulse openssl ttf-material-symbols-variable
+```
+
+Рекомендуемые шрифты: `Geist`, `Geist Mono`.
 
 ### Сборка из исходников
 
@@ -51,18 +64,19 @@ cargo build --release
 sudo install -Dm755 target/release/soundpaad /usr/bin/soundpaad
 sudo install -Dm644 com.soundpaad.app.desktop /usr/share/applications/com.soundpaad.app.desktop
 sudo install -Dm644 com.soundpaad.app.svg /usr/share/icons/hicolor/scalable/apps/com.soundpaad.app.svg
+sudo gtk-update-icon-cache -f -t /usr/share/icons/hicolor
 ```
 
 ---
 
 ## Использование
 
-1. Запустите `soundpaad`.
-2. В разделе **Настройки** нажмите кнопку `создать` для инициализации виртуального микрофона `SoundPad_Mic`.
-3. При необходимости включите `сквозной микрофон` и выберите входное устройство вашего микрофона.
+1. Запустите `soundpaad` (или `SoundPad` из меню приложений).
+2. В разделе **Настройки** убедитесь, что виртуальный микрофон `SoundPad_Mic` активен.
+3. При необходимости выберите реальный микрофон, включите **сквозной микрофон** и **вывод звуков в наушники**.
 4. В Discord, OBS, TeamSpeak или игре выберите **SoundPad_Mic** в качестве устройства ввода.
-5. Во вкладке **Магазин** найдите нужные звуки и нажмите `скачать` — они сразу появятся на вашем саундборде.
-6. Назначайте бинды во вкладке **Бинды** или прямо на карточках треков.
+5. Во вкладке **Магазин** выберите источник (`все сайты`, `myinstants`, `myinstants ru`, `voicemod`), прослушайте и скачайте нужные звуки.
+6. Назначайте горячие клавиши прямо на карточках треков (управляйте ими во вкладке **Бинды**).
 
 ---
 
