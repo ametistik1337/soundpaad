@@ -73,7 +73,9 @@ fn main() -> Result<(), slint::PlatformError> {
                 if let Ok(Some(track)) = s.db.find_track_by_bind(keyval, modifiers) {
                     if let Some(id) = track.id {
                         let vol = track.volume as f32;
-                        let _ = s.player.play(id, &track.file_path, vol);
+                        let trims = ui::app::load_trims();
+                        let (trim_s, trim_e) = trims.get(&id).copied().unwrap_or((0.0, 1.0));
+                        let _ = s.player.play_trimmed(id, &track.file_path, vol, trim_s, trim_e);
                     }
                 }
             }

@@ -152,6 +152,10 @@ export struct TrackItem {
     hotkey: string,
     has-hotkey: bool,
     is-playing: bool,
+    play-progress: float, // 0.0 .. 1.0 within trimmed range
+    trim-start: float,    // 0.0 .. 1.0
+    trim-end: float,      // 0.0 .. 1.0
+    wave: [float],        // 28 normalized bars (0.12 .. 1.0)
 }
 
 export struct ShopItem {

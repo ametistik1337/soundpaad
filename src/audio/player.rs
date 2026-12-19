@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use cpal::traits::{DeviceTrait, HostTrait};
-use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player};
+use rodio::buffer::SamplesBuffer;
+use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, Source};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Cursor, Read};
@@ -31,6 +32,8 @@ struct ActiveTrack {
     speaker_player: Option<Player>,
     mic_player: Option<Player>,
     volume: f32,
+    started_at: std::time::Instant,
+    duration_secs: f32,
 }
 
 pub struct AudioPlayer {
@@ -124,7 +127,24 @@ impl AudioPlayer {
 
     /// Воспроизводит трек с заданным volume (0.0 .. 1.0)
     pub fn play(&mut self, track_id: i64, file_path: &str, volume: impl IntoF32) -> Result<()> {
+        self.play_trimmed(track_id, file_path, volume, 0.0, 1.0)
+    }
+
+    /// Воспроизводит трек с точной посемпловой обрезкой (trim_start..trim_end в 0.0..1.0).
+    /// Работает на всех форматах (MP3/WAV/OGG/FLAC), даже когда Decoder::total_duration() == None.
+    pub fn play_trimmed(
+        &mut self,
+        track_id: i64,
+        file_path: &str,
+        volume: impl IntoF32,
+        trim_start: f32,
+        trim_end: f32,
+    ) -> Result<()> {
         let vol_f32 = volume.into_f32();
+        let start_f = trim_start.clamp(0.0, 0.98);
+        let end_f = trim_end.clamp((start_f + 0.02).min(1.0), 1.0);
+        let use_trim = start_f > 0.005 || end_f < 0.995;
+
         self.stop(track_id);
 
         let path = Path::new(file_path);
@@ -148,29 +168,78 @@ impl AudioPlayer {
 
         let mut speaker_player = None;
         let mut mic_player = None;
+        let mut duration_secs = 0.0f32;
 
-        // 1. Вывод в наушники/динамики (если включено)
-        if self.play_to_speakers {
-            if let Some(sink) = &self.speakers_sink {
-                let cursor = Cursor::new(audio_bytes.clone());
-                let source = Decoder::new(cursor).context("Ошибка декодирования аудио для динамиков")?;
+        if use_trim {
+            let cursor = Cursor::new(audio_bytes);
+            let source =
+                Decoder::new(cursor).context("Ошибка декодирования аудио для обрезки")?;
+            let channels = source.channels();
+            let sample_rate = source.sample_rate();
+            let samples: Vec<f32> = source.collect();
+            let ch = channels.get() as usize;
+            let total_frames = samples.len() / ch.max(1);
+            if total_frames == 0 {
+                anyhow::bail!("Аудиофайл не содержит семплов: {}", file_path);
+            }
+            let start_frame = ((total_frames as f32) * start_f) as usize;
+            let end_frame = (((total_frames as f32) * end_f) as usize)
+                .max(start_frame + 1)
+                .min(total_frames);
+            duration_secs =
+                (end_frame - start_frame) as f32 / sample_rate.get().max(1) as f32;
+            let sliced = samples[start_frame * ch..end_frame * ch].to_vec();
+            let buf = SamplesBuffer::new(channels, sample_rate, sliced);
+
+            if self.play_to_speakers {
+                if let Some(sink) = &self.speakers_sink {
+                    let player = Player::connect_new(sink.mixer());
+                    player.set_volume(vol_f32);
+                    player.append(buf.clone());
+                    speaker_player = Some(player);
+                }
+            }
+            if let Some(sink) = &self.mic_sink {
+                let player = Player::connect_new(sink.mixer());
+                player.set_volume(vol_f32);
+                player.append(buf);
+                mic_player = Some(player);
+            } else {
+                eprintln!("AudioPlayer: предупреждение: virtual mic sink не найден, звук пойдет только на динамики");
+            }
+        } else {
+            if self.play_to_speakers {
+                if let Some(sink) = &self.speakers_sink {
+                    let cursor = Cursor::new(audio_bytes.clone());
+                    let source =
+                        Decoder::new(cursor).context("Ошибка декодирования аудио для динамиков")?;
+                    if duration_secs <= 0.0 {
+                        if let Some(d) = source.total_duration() {
+                            duration_secs = d.as_secs_f32();
+                        }
+                    }
+                    let player = Player::connect_new(sink.mixer());
+                    player.set_volume(vol_f32);
+                    player.append(source);
+                    speaker_player = Some(player);
+                }
+            }
+            if let Some(sink) = &self.mic_sink {
+                let cursor = Cursor::new(audio_bytes);
+                let source =
+                    Decoder::new(cursor).context("Ошибка декодирования аудио для микрофона")?;
+                if duration_secs <= 0.0 {
+                    if let Some(d) = source.total_duration() {
+                        duration_secs = d.as_secs_f32();
+                    }
+                }
                 let player = Player::connect_new(sink.mixer());
                 player.set_volume(vol_f32);
                 player.append(source);
-                speaker_player = Some(player);
+                mic_player = Some(player);
+            } else {
+                eprintln!("AudioPlayer: предупреждение: virtual mic sink не найден, звук пойдет только на динамики");
             }
-        }
-
-        // 2. Вывод в виртуальный микрофон
-        if let Some(sink) = &self.mic_sink {
-            let cursor = Cursor::new(audio_bytes);
-            let source = Decoder::new(cursor).context("Ошибка декодирования аудио для микрофона")?;
-            let player = Player::connect_new(sink.mixer());
-            player.set_volume(vol_f32);
-            player.append(source);
-            mic_player = Some(player);
-        } else {
-            eprintln!("AudioPlayer: предупреждение: virtual mic sink не найден, звук пойдет только на динамики");
         }
 
         self.active_tracks.insert(
@@ -179,6 +248,8 @@ impl AudioPlayer {
                 speaker_player,
                 mic_player,
                 volume: vol_f32,
+                started_at: std::time::Instant::now(),
+                duration_secs,
             },
         );
 
@@ -219,6 +290,17 @@ impl AudioPlayer {
         } else {
             false
         }
+    }
+
+    /// Возвращает прогресс воспроизведения трека (0.0 .. 1.0)
+    pub fn play_progress(&self, track_id: i64) -> f32 {
+        let Some(track) = self.active_tracks.get(&track_id) else {
+            return 0.0;
+        };
+        if !self.is_playing(track_id) || track.duration_secs <= 0.01 {
+            return 0.0;
+        }
+        (track.started_at.elapsed().as_secs_f32() / track.duration_secs).clamp(0.0, 1.0)
     }
 
     /// Изменяет громкость для активно воспроизводящегося трека
@@ -333,4 +415,65 @@ impl Drop for AudioPlayer {
         self.stop_all();
         self.stop_mic_passthrough();
     }
+}
+
+/// Строит реальную форму волны (peak + RMS по `bars` окнам) из декодированных PCM-семплов файла.
+pub fn decode_waveform(file_path: &str, bars: usize) -> Result<Vec<f32>> {
+    let mut file = File::open(file_path)
+        .with_context(|| format!("Не удалось открыть аудиофайл: {}", file_path))?;
+    let mut audio_bytes = Vec::new();
+    file.read_to_end(&mut audio_bytes)
+        .context("Не удалось прочитать аудиофайл")?;
+
+    let source = Decoder::new(Cursor::new(audio_bytes))
+        .context("Ошибка декодирования аудиофайла для формы волны")?;
+    let ch = source.channels().get().max(1) as usize;
+    let samples: Vec<f32> = source.collect();
+    let total_frames = samples.len() / ch;
+    if total_frames == 0 || bars == 0 {
+        anyhow::bail!("Пустой аудиофайл: {}", file_path);
+    }
+
+    let mut peaks = Vec::with_capacity(bars);
+    for i in 0..bars {
+        let start_f = (i * total_frames) / bars;
+        let end_f = (((i + 1) * total_frames) / bars).max(start_f + 1).min(total_frames);
+        let mut max_abs = 0.0f32;
+        let mut sum_sq = 0.0f32;
+        let mut count = 0.0f32;
+        // Шаг прореживания для сверхдлинных файлов
+        let step = ((end_f - start_f) / 256).max(1);
+        let mut frame = start_f;
+        while frame < end_f {
+            let base = frame * ch;
+            let mut mono = 0.0f32;
+            for c in 0..ch {
+                mono += samples[base + c].abs();
+            }
+            mono /= ch as f32;
+            if mono > max_abs {
+                max_abs = mono;
+            }
+            sum_sq += mono * mono;
+            count += 1.0;
+            frame += step;
+        }
+        let rms = if count > 0.0 {
+            (sum_sq / count).sqrt()
+        } else {
+            0.0
+        };
+        // Смешиваем RMS и peak для читаемой музыкальной волны
+        peaks.push(rms * 0.55 + max_abs * 0.45);
+    }
+
+    let global_max = peaks.iter().cloned().fold(1e-4f32, f32::max);
+    Ok(peaks
+        .into_iter()
+        .map(|p| {
+            let norm = (p / global_max).clamp(0.0, 1.0);
+            // Честная тишина остается тонкой (0.12), громкие удары до 1.0
+            (0.12 + 0.88 * norm).clamp(0.12, 1.0)
+        })
+        .collect())
 }

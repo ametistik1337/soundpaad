@@ -10,6 +10,7 @@ import {
     LiveEqualizer,
     ToastCard,
     DarkComboBox,
+    WaveformTrimmer,
 } from "components.slint";
 
 export { I18n, TrackItem, ShopItem, BindItem, ToastItem }
@@ -44,9 +45,21 @@ export component MainWindow inherits Window {
     in-out property <int> tracks-visible-count: 3;
     in-out property <int> total-tracks-count: 3;
     in-out property <[TrackItem]> tracks: [
-        { id: 1, name: "bruh sound effect", path-short: "sounds/bruh.mp3", hotkey: "kp_1", has-hotkey: true, is-playing: true },
-        { id: 2, name: "vine boom", path-short: "sounds/vine_boom.mp3", hotkey: "kp_2", has-hotkey: true, is-playing: false },
-        { id: 3, name: "metal pipe falling", path-short: "sounds/metal_pipe.wav", hotkey: "", has-hotkey: false, is-playing: false },
+        {
+            id: 1, name: "bruh sound effect", path-short: "sounds/bruh.mp3", hotkey: "kp_1", has-hotkey: true, is-playing: true, play-progress: 0.56,
+            trim-start: 0.12, trim-end: 0.86,
+            wave: [0.2, 0.35, 0.7, 0.9, 0.55, 0.4, 0.85, 1.0, 0.75, 0.5, 0.6, 0.92, 0.65, 0.3, 0.45, 0.8, 0.95, 0.7, 0.4, 0.55, 0.75, 0.5, 0.35, 0.6, 0.45, 0.3, 0.25, 0.18],
+        },
+        {
+            id: 2, name: "vine boom", path-short: "sounds/vine_boom.mp3", hotkey: "kp_2", has-hotkey: true, is-playing: false, play-progress: 0.0,
+            trim-start: 0.0, trim-end: 1.0,
+            wave: [0.18, 0.4, 0.95, 1.0, 0.9, 0.82, 0.74, 0.68, 0.6, 0.52, 0.48, 0.42, 0.38, 0.34, 0.3, 0.28, 0.25, 0.22, 0.2, 0.18, 0.18, 0.16, 0.16, 0.15, 0.15, 0.15, 0.15, 0.15],
+        },
+        {
+            id: 3, name: "metal pipe falling", path-short: "sounds/metal_pipe.wav", hotkey: "", has-hotkey: false, is-playing: false, play-progress: 0.0,
+            trim-start: 0.08, trim-end: 0.94,
+            wave: [0.2, 0.95, 0.75, 0.85, 0.65, 0.7, 0.58, 0.62, 0.5, 0.55, 0.48, 0.52, 0.42, 0.46, 0.4, 0.38, 0.35, 0.36, 0.3, 0.32, 0.28, 0.26, 0.25, 0.22, 0.2, 0.18, 0.16, 0.15],
+        },
     ];
 
     // --- Магазин ---
@@ -91,6 +104,8 @@ export component MainWindow inherits Window {
     callback play-track(int);
     callback stop-track(int);
     callback delete-track(int);
+    callback trim-track-changed(int, float, float);
+    callback trim-drag-active(int, bool);
     callback start-bind-capture(int);
     callback cancel-bind-capture();
     callback key-captured(string, bool, bool, bool, bool);
@@ -576,6 +591,21 @@ export component MainWindow inherits Window {
                                             font-size: 10px;
                                             color: Theme.muted;
                                             overflow: elide;
+                                        }
+                                    }
+
+                                    if root.width >= 900px : WaveformTrimmer {
+                                        y: (parent.height - self.height) / 2;
+                                        trim-start: track.trim-start;
+                                        trim-end: track.trim-end;
+                                        wave: track.wave;
+                                        is-playing: track.is-playing;
+                                        play-progress: track.play-progress;
+                                        drag-active-changed(active) => {
+                                            root.trim-drag-active(track.id, active);
+                                        }
+                                        trim-committed(s, e) => {
+                                            root.trim-track-changed(track.id, s, e);
                                         }
                                     }
 

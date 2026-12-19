@@ -363,6 +363,156 @@ export component ToastCard inherits Rectangle {
     }
 }
 
+export component WaveformTrimmer inherits Rectangle {
+    in-out property <float> trim-start: 0.0;
+    in-out property <float> trim-end: 1.0;
+    in property <[float]> wave;
+    in property <bool> is-playing: false;
+    in property <float> play-progress: 0.0;
+    callback trim-committed(float, float);
+    callback drag-active-changed(bool);
+
+    property <int> dragging-side: 0; // 0 = none, 1 = left, 2 = right
+    property <color> active-color: is-playing ? Theme.green : Theme.accent;
+    property <float> playhead: trim-start + (trim-end - trim-start) * Math.max(0.0, Math.min(1.0, play-progress));
+
+    width: 196px;
+    height: 34px;
+    border-radius: Theme.r-sm;
+    background: #181914;
+    border-width: 1px;
+    border-color: root.dragging-side != 0 ? root.active-color : (touch.has-hover ? Theme.line-strong : Theme.line);
+    clip: true;
+
+    // 28 полосок формы волны (во время игры работают как прогрессбар)
+    HorizontalLayout {
+        padding-left: 7px;
+        padding-right: 7px;
+        spacing: 2px;
+
+        for peak[idx] in root.wave : Rectangle {
+            horizontal-stretch: 1;
+            property <float> pos: root.wave.length > 1 ? idx / (root.wave.length - 1) : 0.0;
+            property <bool> inside: pos >= root.trim-start && pos <= root.trim-end;
+            property <bool> passed: root.is-playing && inside && pos <= root.playhead;
+            height: Math.max(4px, (parent.height - 10px) * Math.max(0.12, Math.min(1.0, peak)));
+            y: (parent.height - self.height) / 2;
+            border-radius: 1.5px;
+            background: passed ? Theme.green : (inside ? (root.is-playing ? Theme.green.with-alpha(0.32) : Theme.accent.with-alpha(0.78)) : #34332B);
+        }
+    }
+
+    // Затемненные шторки отрезанных участков
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width * root.trim-start;
+        height: parent.height;
+        background: #0F100C99;
+    }
+    Rectangle {
+        x: parent.width * root.trim-end;
+        y: 0px;
+        width: parent.width * (1.0 - root.trim-end);
+        height: parent.height;
+        background: #0F100C99;
+    }
+
+    // Бегунок прогресса (playhead) во время воспроизведения
+    if root.is-playing : Rectangle {
+        x: Math.max(0px, Math.min(parent.width - 2px, parent.width * root.playhead - 1px));
+        y: 2px;
+        width: 2px;
+        height: parent.height - 4px;
+        border-radius: 1px;
+        background: Theme.text;
+    }
+
+    // Левая ручка обрезки
+    Rectangle {
+        x: Math.max(0px, Math.min(parent.width - 5px, parent.width * root.trim-start - 2.5px));
+        y: 0px;
+        width: 5px;
+        height: parent.height;
+        border-radius: 2px;
+        background: root.dragging-side == 1 ? Theme.text : root.active-color;
+
+        Rectangle {
+            width: 1px;
+            height: 12px;
+            x: 2px;
+            y: (parent.height - self.height) / 2;
+            background: #161713CC;
+        }
+    }
+
+    // Правая ручка обрезки
+    Rectangle {
+        x: Math.max(0px, Math.min(parent.width - 5px, parent.width * root.trim-end - 2.5px));
+        y: 0px;
+        width: 5px;
+        height: parent.height;
+        border-radius: 2px;
+        background: root.dragging-side == 2 ? Theme.text : root.active-color;
+
+        Rectangle {
+            width: 1px;
+            height: 12px;
+            x: 2px;
+            y: (parent.height - self.height) / 2;
+            background: #161713CC;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: ew-resize;
+
+        function clamp-pos(mx: length) -> float {
+            return Math.max(0.0, Math.min(1.0, mx / root.width));
+        }
+
+        function update-drag(mx: length) {
+            let p = clamp-pos(mx);
+            if (root.dragging-side == 1) {
+                root.trim-start = Math.max(0.0, Math.min(p, root.trim-end - 0.06));
+            } else if (root.dragging-side == 2) {
+                root.trim-end = Math.min(1.0, Math.max(p, root.trim-start + 0.06));
+            }
+        }
+
+        moved => {
+            if (root.dragging-side != 0) {
+                update-drag(self.mouse-x);
+            }
+        }
+
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.down) {
+                let p = clamp-pos(self.mouse-x);
+                let dl = Math.abs(p - root.trim-start);
+                let dr = Math.abs(p - root.trim-end);
+                if (dl <= dr) {
+                    root.dragging-side = 1;
+                    root.trim-start = Math.max(0.0, Math.min(p, root.trim-end - 0.06));
+                } else {
+                    root.dragging-side = 2;
+                    root.trim-end = Math.min(1.0, Math.max(p, root.trim-start + 0.06));
+                }
+                root.drag-active-changed(true);
+            } else if (ev.kind == PointerEventKind.move && root.dragging-side != 0) {
+                update-drag(self.mouse-x);
+            } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                if (root.dragging-side != 0) {
+                    // Не сбрасываем при выходе курсора за рамку — всегда коммитим последнее значение
+                    root.dragging-side = 0;
+                    root.trim-committed(root.trim-start, root.trim-end);
+                    root.drag-active-changed(false);
+                }
+            }
+        }
+    }
+}
+
 export component DarkComboBox inherits Rectangle {
     in property <[string]> model;
     in-out property <int> current-index: 0;

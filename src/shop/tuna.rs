@@ -57,6 +57,9 @@ impl TunaClient {
             .json()
             .context("Не удалось распарсить JSON от Voicemod Tuna")?;
 
+        let mut seen_names = std::collections::HashSet::new();
+        let mut seen_urls = std::collections::HashSet::new();
+
         let sounds = data
             .items
             .into_iter()
@@ -67,6 +70,10 @@ impl TunaClient {
                     .or_else(|| item.ogg_path.filter(|p| !p.is_empty()))?;
                 let title = item.title.trim().to_string();
                 if title.is_empty() {
+                    return None;
+                }
+                let norm = title.to_lowercase();
+                if !seen_names.insert(norm) || !seen_urls.insert(media_url.clone()) {
                     return None;
                 }
                 Some(ShopSound {
@@ -82,6 +89,6 @@ impl TunaClient {
 
     #[allow(dead_code)]
     pub fn trending(&self, size: usize) -> Result<Vec<ShopSound>> {
-        self.search("meme", size)
+        self.search("sound effect", size)
     }
 }

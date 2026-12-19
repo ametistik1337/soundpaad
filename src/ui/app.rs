@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -6,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
-use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 
 use crate::db::models::{Bind, ShopSound, Track};
 use crate::ui::{BindItem, I18n, MainWindow, ShopItem, ToastItem, TrackItem};
@@ -16,6 +17,7 @@ enum AsyncUiMessage {
     ShopSounds(Vec<ShopSound>),
     ShopError(String),
     TrackDownloaded(String),
+    WaveformReady(i64, Vec<f32>),
     Toast(String, i32), // 0 = info, 1 = success, 2 = error
 }
 
@@ -46,6 +48,11 @@ struct Controller {
     input_sources: Vec<String>,
     selected_source: String,
     capturing_track_id: Option<i64>,
+    trims: HashMap<i64, (f32, f32)>,
+    wave_cache: HashMap<i64, Vec<f32>>,
+    wave_pending: std::collections::HashSet<i64>,
+    tracks_model: Rc<VecModel<TrackItem>>,
+    dragging_trim_track_id: Option<i64>,
     toasts: Vec<ToastEntry>,
     next_toast_id: i32,
     audio_phase: f32,
@@ -76,6 +83,11 @@ impl Controller {
             input_sources: Vec::new(),
             selected_source: String::new(),
             capturing_track_id: None,
+            trims: load_trims(),
+            wave_cache: HashMap::new(),
+            wave_pending: std::collections::HashSet::new(),
+            tracks_model: Rc::new(VecModel::default()),
+            dragging_trim_track_id: None,
             toasts: Vec::new(),
             next_toast_id: 1,
             audio_phase: 0.0,
@@ -173,9 +185,38 @@ impl Controller {
 
         self.sync_tracks_model(ui);
         self.sync_binds_model(ui);
+
+        // Запускаем фоновое декодирование реальной PCM-волны для треков, которых еще нет в кэше
+        let missing: Vec<(i64, String)> = self
+            .tracks
+            .iter()
+            .filter_map(|t| {
+                let id = t.id?;
+                if !self.wave_cache.contains_key(&id) && self.wave_pending.insert(id) {
+                    Some((id, t.file_path.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if !missing.is_empty() {
+            let tx = self.async_tx.clone();
+            thread::spawn(move || {
+                for (id, path) in missing {
+                    if let Ok(wave) = crate::audio::player::decode_waveform(&path, 28) {
+                        let _ = tx.send(AsyncUiMessage::WaveformReady(id, wave));
+                    }
+                }
+            });
+        }
     }
 
     fn sync_tracks_model(&self, ui: &MainWindow) {
+        // Не трогаем модель, пока пользователь тащит ручку обрезки — иначе сбросится TouchArea
+        if self.dragging_trim_track_id.is_some() {
+            return;
+        }
+
         let filter = self.tracks_search.trim().to_lowercase();
         let state_guard = self.state.lock().ok();
 
@@ -202,6 +243,16 @@ impl Controller {
                     .as_ref()
                     .map(|s| s.player.is_playing(id))
                     .unwrap_or(false);
+                let play_progress = state_guard
+                    .as_ref()
+                    .map(|s| s.player.play_progress(id))
+                    .unwrap_or(0.0);
+                let (trim_start, trim_end) = self.trims.get(&id).copied().unwrap_or((0.0, 1.0));
+                let wave_vec = self
+                    .wave_cache
+                    .get(&id)
+                    .cloned()
+                    .unwrap_or_else(|| vec![0.18; 28]);
                 Some(TrackItem {
                     id: id as i32,
                     name: t.name.clone().into(),
@@ -212,6 +263,10 @@ impl Controller {
                         .into(),
                     has_hotkey: bound.is_some(),
                     is_playing,
+                    play_progress,
+                    trim_start,
+                    trim_end,
+                    wave: ModelRc::new(VecModel::from(wave_vec)),
                 })
             })
             .collect();
@@ -224,7 +279,23 @@ impl Controller {
 
         ui.set_tracks_visible_count(items.len() as i32);
         ui.set_total_tracks_count(self.tracks.len() as i32);
-        ui.set_tracks(ModelRc::new(VecModel::from(items)));
+
+        // Обновляем строки in-place, не пересоздавая VecModel
+        let cur_len = self.tracks_model.row_count();
+        let new_len = items.len();
+        let common = cur_len.min(new_len);
+        for i in 0..common {
+            self.tracks_model.set_row_data(i, items[i].clone());
+        }
+        if new_len > cur_len {
+            for item in items.into_iter().skip(cur_len) {
+                self.tracks_model.push(item);
+            }
+        } else if cur_len > new_len {
+            for _ in new_len..cur_len {
+                self.tracks_model.remove(new_len);
+            }
+        }
     }
 
     fn sync_binds_model(&self, ui: &MainWindow) {
@@ -319,6 +390,7 @@ pub fn run(state: Arc<Mutex<AppState>>) -> Result<(), slint::PlatformError> {
     ui.global::<I18n>().set_lang(initial_lang);
     {
         let mut c = ctrl.borrow_mut();
+        ui.set_tracks(ModelRc::from(Rc::clone(&c.tracks_model)));
         ui.set_master_volume(c.master_volume);
         c.refresh_data(&ui);
         c.sync_shop_model(&ui);
@@ -479,17 +551,50 @@ pub fn run(state: Arc<Mutex<AppState>>) -> Result<(), slint::PlatformError> {
             if let Some(ui) = ui_weak.upgrade() {
                 let mut c = ctrl.borrow_mut();
                 let vol = c.master_volume;
+                let (trim_s, trim_e) = c.trims.get(&(id as i64)).copied().unwrap_or((0.0, 1.0));
                 if let Some(track) = c.tracks.iter().find(|t| t.id == Some(id as i64)) {
                     let path = track.file_path.clone();
                     let play_err = c
                         .state
                         .lock()
                         .ok()
-                        .and_then(|mut s| s.player.play(id as i64, &path, vol).err());
+                        .and_then(|mut s| {
+                            s.player
+                                .play_trimmed(id as i64, &path, vol, trim_s, trim_e)
+                                .err()
+                        });
                     if let Some(e) = play_err {
                         c.push_toast(format!("ошибка воспроизведения: {}", e), 2);
                     }
                 }
+                c.sync_tracks_model(&ui);
+                c.sync_toasts_model(&ui);
+            }
+        });
+    }
+
+    {
+        let ctrl = Rc::clone(&ctrl);
+        ui.on_trim_drag_active(move |id, active| {
+            let mut c = ctrl.borrow_mut();
+            c.dragging_trim_track_id = if active { Some(id as i64) } else { None };
+        });
+    }
+
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let ui_weak = ui.as_weak();
+        ui.on_trim_track_changed(move |id, start, end| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut c = ctrl.borrow_mut();
+                c.dragging_trim_track_id = None;
+                let s = start.clamp(0.0, 0.94);
+                let e = end.clamp((s + 0.06).min(1.0), 1.0);
+                c.trims.insert(id as i64, (s, e));
+                save_trims(&c.trims);
+                let pct_s = (s * 100.0).round() as i32;
+                let pct_e = (e * 100.0).round() as i32;
+                c.push_toast(format!("обрезка: {}% – {}%", pct_s, pct_e), 0);
                 c.sync_tracks_model(&ui);
                 c.sync_toasts_model(&ui);
             }
@@ -1011,6 +1116,7 @@ pub fn run(state: Arc<Mutex<AppState>>) -> Result<(), slint::PlatformError> {
         // Async-сообщения из фоновых потоков
         let mut changed_shop = false;
         let mut refresh_needed = false;
+        let mut tracks_dirty = false;
         while let Ok(msg) = c.async_rx.try_recv() {
             match msg {
                 AsyncUiMessage::ShopSounds(sounds) => {
@@ -1027,6 +1133,11 @@ pub fn run(state: Arc<Mutex<AppState>>) -> Result<(), slint::PlatformError> {
                     c.push_toast(format!("звук «{}» скачан и добавлен", name), 1);
                     refresh_needed = true;
                 }
+                AsyncUiMessage::WaveformReady(id, wave) => {
+                    c.wave_pending.remove(&id);
+                    c.wave_cache.insert(id, wave);
+                    tracks_dirty = true;
+                }
                 AsyncUiMessage::Toast(text, kind) => {
                     c.push_toast(text, kind);
                 }
@@ -1038,6 +1149,8 @@ pub fn run(state: Arc<Mutex<AppState>>) -> Result<(), slint::PlatformError> {
         if refresh_needed {
             c.refresh_data(&ui);
             c.sync_shop_model(&ui);
+        } else if tracks_dirty {
+            c.sync_tracks_model(&ui);
         }
 
         // Обновляем тосты (прогрессбар и автоудаление)
@@ -1045,14 +1158,48 @@ pub fn run(state: Arc<Mutex<AppState>>) -> Result<(), slint::PlatformError> {
             c.sync_toasts_model(&ui);
         }
 
-        // Периодическое обновление статусов каждые 2 секунды
-        if c.last_refresh.elapsed() > Duration::from_secs(2) {
+        // Плавное обновление прогрессбара на играющих треках (30 FPS только когда что-то играет)
+        let any_playing = c.state.lock().ok().map(|s| {
+            c.tracks
+                .iter()
+                .any(|t| t.id.map(|id| s.player.is_playing(id)).unwrap_or(false))
+        }).unwrap_or(false);
+
+        if any_playing {
+            c.sync_tracks_model(&ui);
+            c.last_refresh = Instant::now();
+        } else if c.last_refresh.elapsed() > Duration::from_secs(2) {
             c.last_refresh = Instant::now();
             c.sync_tracks_model(&ui);
         }
     });
 
     ui.run()
+}
+
+fn trims_config_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|d| d.join("soundpaad").join("trims.json"))
+}
+
+pub fn load_trims() -> HashMap<i64, (f32, f32)> {
+    let Some(path) = trims_config_path() else {
+        return HashMap::new();
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return HashMap::new();
+    };
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+fn save_trims(trims: &HashMap<i64, (f32, f32)>) {
+    if let Some(path) = trims_config_path() {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(json) = serde_json::to_string(trims) {
+            let _ = std::fs::write(path, json);
+        }
+    }
 }
 
 fn lang_config_path() -> Option<PathBuf> {
@@ -1121,6 +1268,15 @@ fn is_direct_audio_url(url: &str) -> bool {
         || lower.ends_with(".flac")
 }
 
+fn dedupe_shop_sounds(items: &mut Vec<ShopSound>) {
+    let mut seen_names = std::collections::HashSet::new();
+    let mut seen_urls = std::collections::HashSet::new();
+    items.retain(|s| {
+        let norm = s.name.trim().to_lowercase();
+        !norm.is_empty() && seen_names.insert(norm) && seen_urls.insert(s.url.clone())
+    });
+}
+
 fn fetch_shop_search(source: i32, query: &str) -> anyhow::Result<Vec<ShopSound>> {
     let mut results = Vec::new();
     let mut last_err = None;
@@ -1139,7 +1295,7 @@ fn fetch_shop_search(source: i32, query: &str) -> anyhow::Result<Vec<ShopSound>>
     }
 
     if source == 0 || source == 3 {
-        match crate::shop::tuna::TunaClient::new().and_then(|c| c.search(query, 24)) {
+        match crate::shop::tuna::TunaClient::new().and_then(|c| c.search(query, 36)) {
             Ok(mut items) => {
                 for it in &mut items {
                     it.category = Some("voicemod".to_string());
@@ -1149,6 +1305,8 @@ fn fetch_shop_search(source: i32, query: &str) -> anyhow::Result<Vec<ShopSound>>
             Err(e) => last_err = Some(e),
         }
     }
+
+    dedupe_shop_sounds(&mut results);
 
     if results.is_empty() {
         if let Some(err) = last_err {
@@ -1200,12 +1358,12 @@ fn fetch_shop_category(source: i32, cat: &str) -> anyhow::Result<Vec<ShopSound>>
 
     if source == 0 || source == 3 {
         let query = match cat {
-            "memes" => "meme",
-            "games" => "game",
-            "anime" => "anime",
-            _ => "funny",
+            "memes" => "bruh vine boom",
+            "games" => "game sound effect",
+            "anime" => "anime sound effect",
+            _ => "sound effect",
         };
-        match crate::shop::tuna::TunaClient::new().and_then(|c| c.search(query, 20)) {
+        match crate::shop::tuna::TunaClient::new().and_then(|c| c.search(query, 36)) {
             Ok(mut items) => {
                 for it in &mut items {
                     it.category = Some("voicemod".to_string());
@@ -1215,6 +1373,8 @@ fn fetch_shop_category(source: i32, cat: &str) -> anyhow::Result<Vec<ShopSound>>
             Err(e) => last_err = Some(e),
         }
     }
+
+    dedupe_shop_sounds(&mut results);
 
     if results.is_empty() {
         if let Some(err) = last_err {
